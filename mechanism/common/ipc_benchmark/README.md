@@ -42,7 +42,7 @@ ipc_benchmark --transport zeromq --bytes 614400 --hz 10 --count 100 --cpu proces
   nanoseconds) followed by the payload. ZeroMQ uses cppzmq 4.10.0.bcr.2 and
   libzmq 4.3.5.bcr.5, separate contexts with one I/O thread each, default
   send and receive high water marks of 1000 messages, zero linger and an
-  empty subscription prefix. PUB binds a fresh private `ipc:///tmp/homebot.XXXXXX/data`
+  empty subscription prefix. PUB binds a fresh private `ipc:///tmp/homebot.PID.XXXXXX/data`
   and SUB connects. PUB can drop frames when its queue fills.
 - PUB sends one-byte probes until SUB acknowledges receipt on a pipe.
   SUB consumes the end marker before signaling readiness to the runner.

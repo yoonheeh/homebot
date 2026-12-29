@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <cstdio>
 #include <stdexcept>
 #include <system_error>
 
@@ -67,11 +68,12 @@ struct Sub : Subscriber, Endpoint {
 
 class Factory : public TransportFactory {
   Channel ack = Channel::pipe_pair();
-  char directory[32] = "/tmp/homebot.XXXXXX";
+  char directory[64];
   std::string path;
 
  public:
   Factory() {
+    std::snprintf(directory, sizeof directory, "/tmp/homebot.%ld.XXXXXX", static_cast<long>(getpid()));
     if (!mkdtemp(directory)) throw std::system_error(errno, std::generic_category(), "mkdtemp");
     path = std::string(directory) + "/data";
   }

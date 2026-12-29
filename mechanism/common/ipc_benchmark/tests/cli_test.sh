@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -eu
 python3 - "$1" <<'PY'
-import json, subprocess, sys
+import glob, json, subprocess, sys
 
 def run(*args):
     return subprocess.run([sys.argv[1], *args], capture_output=True, timeout=8)
@@ -28,6 +28,7 @@ for payload, size in [("--payload wheel", len(b'{"v_left": 1.000000, "v_right": 
     row = json.loads(result.stdout)
     assert row["transport"] == "zeromq" and row["payload_bytes"] == size
     assert row["received"] == row["sent"] == 3
+    assert not glob.glob(f"/tmp/homebot.{row['sender_pid']}.*")
     cpu = json.loads(result.stderr)
     assert cpu["sender_cpu_ns"] > 0 and cpu["receiver_cpu_ns"] > 0
 PY

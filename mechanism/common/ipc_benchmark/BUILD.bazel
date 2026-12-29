@@ -85,5 +85,5 @@ cc_library(
 cc_test(
     name = "zeromq_test",
     srcs = ["tests/zeromq_test.cpp"],
-    deps = [":zeromq", "@googletest//:gtest_main"],
+    deps = [":benchmark_runner", ":stream_io", ":zeromq", "@googletest//:gtest_main"],
 )
