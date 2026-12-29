@@ -21,6 +21,7 @@ Each invocation appends four JSON objects to firefly.jsonl in the current direct
 Run three times for twelve samples. Use a fresh output path for a new comparison.
 
 ```bash
+(
 set -e
 BOARD=firefly@88.88.88.161
 opts=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=5)
@@ -35,6 +36,7 @@ for bytes in 64 1024; do
   done
 done
 python3 -c 'import json,sys; [print(json.loads(line)) for line in sys.stdin]' < firefly.jsonl
+)
 ```
 
 Release the board after the final run. The receiver exits after reporting and
