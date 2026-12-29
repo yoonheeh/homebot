@@ -1,4 +1,5 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 cc_library(
     name = "metrics",
@@ -16,12 +17,41 @@ cc_test(
     ],
 )
 
+cc_library(
+    name = "transport",
+    hdrs = ["transport.h"],
+)
+
+cc_library(
+    name = "stream_io",
+    srcs = ["stream_io.cpp"],
+    hdrs = ["stream_io.h"],
+    deps = [":transport"],
+)
+
+cc_library(
+    name = "unix_socket",
+    srcs = ["transports/unix_socket.cpp"],
+    hdrs = ["transports/unix_socket.h"],
+    deps = [":stream_io", ":transport"],
+)
+
+cc_library(
+    name = "benchmark_runner",
+    srcs = ["benchmark_runner.cpp"],
+    hdrs = ["benchmark_runner.h"],
+    deps = [":metrics", ":stream_io", ":transport", "@nlohmann_json//:json"],
+)
+
 cc_binary(
     name = "ipc_benchmark",
-    srcs = [
-        "local_transport.cpp",
-        "local_transport.h",
-        "main.cpp",
-    ],
-    deps = [":metrics"],
+    srcs = ["main.cpp"],
+    deps = [":benchmark_runner", ":unix_socket"],
+)
+
+sh_test(
+    name = "cli_test",
+    srcs = ["tests/cli_test.sh"],
+    args = ["$(location :ipc_benchmark)"],
+    data = [":ipc_benchmark"],
 )

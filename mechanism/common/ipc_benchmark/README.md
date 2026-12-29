@@ -1,12 +1,14 @@
 # Measure one-way latency on one host
 
 Use Bazel 9.4.0 on the development machine. Run these commands from the repository root.
+The CLI regression test requires Python 3. Use either named or positional arguments.
 The arguments are payload bytes (1–16777216), messages per second (1–1000000)
 and number of messages (1–1000000). Payloads are synthetic. The 16-byte header
 is separate. Use a count greater than one to measure jitter.
 
 ```sh
-bazel test //mechanism/common/ipc_benchmark:metrics_test
+bazel test //mechanism/common/ipc_benchmark:all
+bazel run //mechanism/common/ipc_benchmark -- --transport unix_stream --bytes 64 --hz 50 --count 500
 bazel run //mechanism/common/ipc_benchmark -- 64 50 500 > result.json
 bazel run //mechanism/common/ipc_benchmark -- 384000 15 150
 bazel run //mechanism/common/ipc_benchmark -- 614400 10 100
@@ -45,9 +47,10 @@ python3 -c 'import json,sys; [print(json.loads(line)) for line in sys.stdin]' < 
 ```
 
 Release the board after the final run. The receiver exits after reporting and
-the sender waits for it. Socket operations and the final wait time out after five seconds. No filesystem socket or persistent service is created.
+the sender waits for it. Setup, writes and the final wait have five-second limits. The receiver gets
+one additional second to drain delayed messages before reporting. No filesystem socket or persistent service is created.
 
-## Firefly benchmark results at `73d040c`
+## Historical Firefly results before runner extraction at `73d040c`
 
 **Median one-way latency ranged from 199.2 to 222.0 µs across 12 runs. All 360 messages arrived.** The slowest message took 283.5 µs.
 
@@ -70,12 +73,15 @@ to stderr. Record the exit status and discard output on failure.
 - `transport` is `unix_stream`. Check `sender_pid` and `receiver_pid` for the two
   processes. `payload_bytes` and `rate_hz` describe the request. Sends follow
   absolute deadlines and can fall behind if writes block.
-- The receiver signals readiness after allocating buffers. Both processes use
+- The receiver signals readiness after allocating buffers and preparing its endpoint. Both processes use
   CLOCK_MONOTONIC. Delay runs from immediately before the header write through
   receipt of the full payload. It includes blocking time and excludes setup.
 - `sent` counts completed sends. A failed send aborts the run. Count the first
   receipt per sequence number through the last completed send plus `grace_ms`
-  (1000 ms). The ordered stream ends with a marker carrying this cutoff.
+  (1000 ms). The sender reports this cutoff over a dedicated control pipe.
+  The receiver continues collecting until every ID arrives, the deadline passes,
+  or the transport reports permanent closure. A second pipe carries readiness
+  and the final report. Neither pipe contributes measured payloads.
   `lost` is sent minus received and `loss_fraction` is lost divided by sent.
 - `p50_us`, `p95_us` and `p99_us` use one-based rank ceil(percent × received / 100)
   in sorted delays. `max_us` is the largest. `jitter_us` is the mean absolute
@@ -84,8 +90,22 @@ to stderr. Record the exit status and discard output on failure.
   first send through the last accepted receipt. No deliveries give zero. A zero-length delivery interval gives null.
   Short runs include the first payload without a preceding pacing interval.
 
-For another transport, replace the frame I/O in local_transport.cpp and the
-socket setup and completion exchange in main.cpp. Preserve the timestamp points,
-sequence numbers and payload size. For unordered delivery, collect through the
-cutoff even if the completion message arrives first. Pass receipts in arrival
-order to summarize() in metrics.cpp and set the transport name in the result.
+## Add a transport
+
+Implement `TransportFactory`, `Publisher` and `Subscriber` from `transport.h`.
+Create a fresh factory per run. Prepare shared addresses or descriptors before
+fork and open process-local endpoints in `publisher()` and `subscriber()`.
+Close unused descriptors in each process. If connecting requires a handshake,
+finish it within the setup deadline and keep probes out of the measured stream.
+
+Publish one header and exactly the requested payload bytes. Return a full frame,
+timeout or permanent closure from `receive_until()`. Preserve partial frames
+across timeouts. Throw on transport errors. Register production factories in
+`main.cpp` and add their Bazel dependencies. Tests can pass a factory directly
+to `run_benchmark()` without extending the CLI.
+
+Keep the same payload, rate, count and board conditions when comparing runs.
+`benchmark_runner.cpp` owns pacing, sequence numbers, both timestamp reads,
+the one-second cutoff and the call to `summarize()`. Do not move timestamps
+into individual transports or include startup in the measured interval.
+The test-only pipe exercises this interface without testing PUB/SUB discovery.
