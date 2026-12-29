@@ -5,8 +5,15 @@ cc_library(
     name = "collector_lib",
     hdrs = glob(["include/data_collector/**/*.hpp"]),
     includes = ["include"],
+    deps = ["@opencv//:imgproc"],
     visibility = ["//visibility:public"],
 )
+
+# std::filesystem requires macOS 10.15 or newer.
+filesystem_flags = select({
+    "@platforms//os:macos": ["-mmacosx-version-min=10.15"],
+    "//conditions:default": [],
+})
 
 cc_binary(
     name = "data_collector",
@@ -16,14 +23,14 @@ cc_binary(
     copts = [
         "-std=c++17",
         "-O3",
-    ],
+    ] + filesystem_flags,
+    linkopts = filesystem_flags,
     linkstatic = True,
     deps = [
         ":collector_lib",
-        "//third_party/depthai:depthai-core",
         "@cppzmq",
         "@libzmq",
-        "@opencv",
+        "@opencv//:imgcodecs",
     ],
 )
 
@@ -35,7 +42,6 @@ cc_test(
     deps = [
         ":collector_lib",
         "@googletest//:gtest_main",
-        "@opencv",
     ],
 )
 

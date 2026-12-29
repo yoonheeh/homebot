@@ -58,21 +58,19 @@ deploy = rule(
 def _deploy_uv_impl(ctx):
     script = ctx.actions.declare_file(ctx.attr.name + "_runner.sh")
 
-    # Gather the relative paths of all source/config files
-    src_paths = [f.short_path for f in ctx.files.srcs]
-    files_str = " ".join(["'{}'".format(p) for p in src_paths])
-    data_files = [f.short_path for f in ctx.files.data]
-    data_files_str = " ".join(data_files)
+    sources = [f for f in ctx.files.srcs if f.basename != ctx.attr.main_script]
+    if len(sources) != len(ctx.files.srcs) - 1:
+        fail("main_script must match exactly one file in srcs")
+    data_files_str = " ".join([f.short_path for f in sources + ctx.files.data])
 
-    # Use expand_template instead of write
     ctx.actions.expand_template(
         template = ctx.file._template,
         output = script,
         substitutions = {
             "@@REMOTE_DIR@@": ctx.attr.remote_dir,
-            "@@TARGET_NAME@@": script.basename,
+            "@@TARGET_NAME@@": ctx.attr.main_script,
             "@@DATA_FILES@@": data_files_str,
-            "@@RUN_CMD@@": "",
+            "@@RUN_CMD@@": "~/.local/bin/uv sync",
         },
         is_executable = True,
     )
@@ -87,6 +85,10 @@ def _deploy_uv_impl(ctx):
 deploy_uv = rule(
     implementation = _deploy_uv_impl,
     attrs = {
+        "_template": attr.label(
+            default = Label("//scripts:deploy_runner.sh.tpl"),
+            allow_single_file = True,
+        ),
         "srcs": attr.label_list(
             allow_files = True,
             mandatory = True,

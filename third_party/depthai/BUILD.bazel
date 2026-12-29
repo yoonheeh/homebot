@@ -4,11 +4,11 @@ package(default_visibility = ["//visibility:public"])
 
 cc_import(
     name = "depthai_so",
-    # Only expose this shared library if the platform is aarch64
-    shared_library = select({
-        "@platforms//cpu:aarch64": "lib/libdepthai-core.so",
-        "//conditions:default": None,
-    }),
+    shared_library = "lib/libdepthai-core.so",
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+    ],
 )
 
 cc_library(
@@ -22,8 +22,5 @@ cc_library(
         "DEPTHAI_TARGET_OPENCV=1",
     ],
     strip_include_prefix = "include",
-    deps = select({
-        "@platforms//cpu:aarch64": [":depthai_so"],
-        "//conditions:default": [],
-    }),
+    deps = [":depthai_so"],
 )

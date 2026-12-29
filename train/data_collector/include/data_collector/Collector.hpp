@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <iomanip>
 #include <mutex>
-#include <opencv2/opencv.hpp>
+#include <opencv2/imgproc.hpp>
 #include <sstream>
 #include <string>
 

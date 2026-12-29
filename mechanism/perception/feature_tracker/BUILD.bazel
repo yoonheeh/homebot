@@ -3,6 +3,10 @@ load("//scripts:deploy.bzl", "deploy")
 
 cc_binary(
     name = "feature_tracker",
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+    ],
     srcs = ["main.cpp"],
     copts = [
         "-std=c++17",

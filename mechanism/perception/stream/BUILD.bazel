@@ -10,6 +10,10 @@ filegroup(
 
 cc_library(
     name = "streamer_lib",
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+    ],
     hdrs = [
         "base_streamer.h",
         "depth_streamer.h",
@@ -32,7 +36,7 @@ cc_library(
 
 deploy(
     name = "deploy_oakd_streamer",
-    binary = ":oakd_streamer",
+    binary = "//apps/manual_control:oakd_streamer",
     data = [":config"],
 )
 
