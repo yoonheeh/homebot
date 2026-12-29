@@ -47,6 +47,21 @@ python3 -c 'import json,sys; [print(json.loads(line)) for line in sys.stdin]' < 
 Release the board after the final run. The receiver exits after reporting and
 the sender waits for it. Socket operations and the final wait time out after five seconds. No filesystem socket or persistent service is created.
 
+## Firefly benchmark results at `73d040c`
+
+**Median one-way latency ranged from 199.2 to 222.0 µs across 12 runs. All 360 messages arrived.** The slowest message took 283.5 µs.
+
+Two processes on one Firefly ITX-3588J exchanged synthetic payloads over a Unix stream socket. Each setting ran three times with 30 messages per run. The table shows the range of each run’s p50 and p95, the slowest message across all three runs, and the median of the three jitter and throughput measurements.
+
+| Payload | Rate | p50 (µs) | p95 (µs) | Max (µs) | Jitter (µs) | Payload B/s | Delivered |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 64 B | 10 Hz | 208.5–215.8 | 226.6–247.3 | 267.2 | 16.5 | 662 | 90/90 |
+| 64 B | 100 Hz | 203.6–205.6 | 218.2–251.7 | 271.5 | 17.0 | 6,611 | 90/90 |
+| 1,024 B | 10 Hz | 212.6–222.0 | 233.6–276.2 | 283.5 | 10.9 | 10,591 | 90/90 |
+| 1,024 B | 100 Hz | 199.2–204.8 | 215.5–228.1 | 279.1 | 12.7 | 105,767 | 90/90 |
+
+With 30 messages per run, nearest-rank p99 equals the maximum. The sender paced each run, so throughput reflects the requested rate. These results establish a local baseline for future transport comparisons.
+
 ## Read the result
 
 Each successful invocation writes one JSON object to stdout. Diagnostics go
