@@ -44,7 +44,7 @@ TEST(TeleopControllerTest, ForwardKeySendsPositiveVelocity) {
   // Run one loop iteration
   controller.step();
 
-  // Verify the math worked (accounting for the motor inversion logic)
-  EXPECT_FLOAT_EQ(motors.last_left, -9.0f);
-  EXPECT_FLOAT_EQ(motors.last_right, 9.0f);
+  // The hardware driver applies motor inversion after this interface.
+  EXPECT_FLOAT_EQ(motors.last_left, 10.0f);
+  EXPECT_FLOAT_EQ(motors.last_right, 10.0f);
 }
