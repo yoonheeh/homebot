@@ -14,7 +14,62 @@ bazel run //mechanism/common/ipc_benchmark -- 384000 15 150
 bazel run //mechanism/common/ipc_benchmark -- 614400 10 100
 ```
 
-## Repeat on a Firefly
+## Collect separate ZeroMQ workloads on Firefly
+
+The [nine Firefly runs](results/zeromq.jsonl) at `a656bc4` delivered all 2,250
+messages. Each range below spans three runs. CPU is the sum of sender and
+receiver process time per run. These results cover each workload separately.
+
+| Workload | p50 (µs) | p99 (µs) | Largest delay (µs) | CPU (ms) |
+|---|---:|---:|---:|---:|
+| Wheel | 568–642 | 678–709 | 898 | 229–282 |
+| RGB | 1711–2136 | 2340–3828 | 4129 | 355–433 |
+| Depth | 2074–2374 | 3643–5304 | 5681 | 293–350 |
+
+Reserve exclusive access first. Run these commands from a clean checkout on the
+development host with the SSH key and verified host key for this board. Use a
+fresh output filename. Release the board when the script has finished.
+
+```bash
+USE_BAZEL_VERSION=9.4.0 bazel build --lockfile_mode=off --config=arm64 //mechanism/common/ipc_benchmark
+python3 mechanism/common/ipc_benchmark/run_zeromq.py zeromq.jsonl
+```
+
+Each round runs these commands in order, three rounds total. Only one pair of
+processes runs at a time. The camera cases send synthetic bytes. No camera or
+motor is required.
+
+```bash
+ipc_benchmark --transport zeromq --payload wheel --hz 50 --count 500 --cpu process
+ipc_benchmark --transport zeromq --bytes 384000 --hz 15 --count 150 --cpu process
+ipc_benchmark --transport zeromq --bytes 614400 --hz 10 --count 100 --cpu process
+```
+
+- The wheel payload is exactly 41 UTF-8 bytes, `{"v_left": 1.000000, "v_right": 2.000000}`,
+  with no newline or NUL. It follows `ZmqTelemetryPublisher::publishAction` in
+  `mechanism/hal/hardware_impl.h`. RGB and depth repeat ASCII x (0x78).
+- Each message is one frame with two native uint64 values (ID and monotonic
+  nanoseconds) followed by the payload. ZeroMQ uses cppzmq 4.10.0.bcr.2 and
+  libzmq 4.3.5.bcr.5, separate contexts with one I/O thread each, default
+  send and receive high water marks of 1000 messages, zero linger and an
+  empty subscription prefix. PUB binds a fresh private `ipc:///tmp/homebot.PID.XXXXXX/data`
+  and SUB connects. PUB can drop frames when its queue fills.
+- PUB sends one-byte probes until SUB acknowledges receipt on a pipe.
+  SUB consumes the end marker before signaling readiness to the runner.
+  Neither setup nor these frames count toward latency or CPU.
+- With `--cpu process`, stderr reports process CPU nanoseconds including
+  all threads via CLOCK_PROCESS_CPUTIME_ID. Sender time begins after readiness
+  and ends just after computing the last-send cutoff. Receiver time begins
+  immediately before signaling readiness and ends after leaving the receive
+  loop, including any drain work. Neither includes summarizing or shutdown.
+  Sum both counters and divide by 1e6 for CPU milliseconds per run.
+- Each JSON line keeps the original stdout and stderr strings, exit status,
+  command, board hostname, architecture, source revision, binary SHA-256, unique run path and
+  host UTC start and finish times around SSH. Parse both strings with
+  `json.loads` on success. The script saves failures and stops. Keep the file
+  and use a new filename for a retry. SSH times are for ordering only.
+
+## Repeat Unix stream runs on a Firefly
 
 Reserve an idle Linux ARM64 board for exclusive use. Set BOARD to its SSH login
 with a verified host key and key-based access. If SSH needs a specific key,
@@ -48,7 +103,7 @@ python3 -c 'import json,sys; [print(json.loads(line)) for line in sys.stdin]' < 
 
 Release the board after the final run. The receiver exits after reporting and
 the sender waits for it. Setup, writes and the final wait have five-second limits. The receiver gets
-one additional second to drain delayed messages before reporting. No filesystem socket or persistent service is created.
+one additional second to drain delayed messages before reporting. For unix_stream, no filesystem socket or persistent service is created.
 
 ## Historical Firefly results before runner extraction at `73d040c`
 
@@ -70,7 +125,7 @@ With 30 messages per run, nearest-rank p99 equals the maximum. The sender paced 
 Each successful invocation writes one JSON object to stdout. Diagnostics go
 to stderr. Record the exit status and discard output on failure.
 
-- `transport` is `unix_stream`. Check `sender_pid` and `receiver_pid` for the two
+- `transport` is `unix_stream` or `zeromq`. Check `sender_pid` and `receiver_pid` for the two
   processes. `payload_bytes` and `rate_hz` describe the request. Sends follow
   absolute deadlines and can fall behind if writes block.
 - The receiver signals readiness after allocating buffers and preparing its endpoint. Both processes use
