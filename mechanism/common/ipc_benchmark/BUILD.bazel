@@ -55,3 +55,22 @@ sh_test(
     args = ["$(location :ipc_benchmark)"],
     data = [":ipc_benchmark"],
 )
+
+cc_library(
+    name = "pipe_transport",
+    testonly = True,
+    srcs = ["tests/pipe_transport.cpp"],
+    hdrs = ["tests/pipe_transport.h"],
+    deps = [":stream_io", ":transport"],
+)
+
+cc_test(
+    name = "benchmark_runner_test",
+    srcs = ["tests/benchmark_runner_test.cpp"],
+    deps = [
+        ":benchmark_runner",
+        ":pipe_transport",
+        ":unix_socket",
+        "@googletest//:gtest_main",
+    ],
+)
