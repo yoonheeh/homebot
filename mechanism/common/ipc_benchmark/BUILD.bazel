@@ -1,0 +1,27 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+
+cc_library(
+    name = "metrics",
+    srcs = ["metrics.cpp"],
+    hdrs = ["metrics.h"],
+    deps = ["@nlohmann_json//:json"],
+)
+
+cc_test(
+    name = "metrics_test",
+    srcs = ["metrics_test.cpp"],
+    deps = [
+        ":metrics",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_binary(
+    name = "ipc_benchmark",
+    srcs = [
+        "local_transport.cpp",
+        "local_transport.h",
+        "main.cpp",
+    ],
+    deps = [":metrics"],
+)
