@@ -11,7 +11,7 @@ namespace ipc {
 namespace {
 class UnixSocket final : public TransportFactory {
  public:
-  UnixSocket(int reader, int writer) : data_(reader, writer) {}
+  explicit UnixSocket(Channel data) : data_(std::move(data)) {}
   const char* name() const override { return "unix_stream"; }
   std::unique_ptr<Publisher> publisher(Deadline) override {
     data_.reader.reset();
@@ -31,6 +31,8 @@ std::unique_ptr<TransportFactory> unix_socket() {
   int pair[2];
   if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair))
     throw std::system_error(errno, std::generic_category(), "socketpair");
-  return std::make_unique<UnixSocket>(pair[0], pair[1]);
+  // Own both descriptors before allocating the factory.
+  Channel data(pair[0], pair[1]);
+  return std::make_unique<UnixSocket>(std::move(data));
 }
 }  // namespace ipc
