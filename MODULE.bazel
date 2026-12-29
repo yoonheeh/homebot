@@ -73,3 +73,34 @@ bazel_dep(name = "rules_nodejs", version = "6.7.5")
 bazel_dep(name = "google_benchmark", version = "1.8.5")
 
 bazel_dep(name = "nlohmann_json", version = "3.11.3")
+
+# ROS-free OpenVINS, compiled with the same OpenCV as Homebot.
+bazel_dep(name = "boost.date_time", version = "1.89.0.bcr.2")
+bazel_dep(name = "boost.filesystem", version = "1.89.0.bcr.2")
+bazel_dep(name = "boost.math", version = "1.89.0.bcr.2")
+bazel_dep(name = "ceres-solver", version = "2.2.0")
+bazel_dep(name = "eigen", version = "5.0.1.bcr.1")
+bazel_dep(name = "glog", version = "0.7.1.bcr.2")
+
+OPEN_VINS_COMMIT = "69488123ed9362dd44b6f28e7f4680abbff1442b"
+
+http_archive(
+    name = "open_vins",
+    build_file = "//third_party/open_vins:open_vins.BUILD.bazel",
+    sha256 = "d513558fc5fba7c551c38044c6621befb9eb6a5d235f8fc5d718df9e1922f7d2",
+    strip_prefix = "open_vins-" + OPEN_VINS_COMMIT,
+    type = "tar.gz",
+    urls = ["https://codeload.github.com/rpng/open_vins/tar.gz/" + OPEN_VINS_COMMIT],
+)
+
+# Ceres 2.2 uses native C++ rules removed by Bazel 9.
+single_version_override(
+    module_name = "ceres-solver",
+    patches = ["//third_party/open_vins:ceres-solver.patch"],
+)
+
+# OpenVINS includes OpenCV's desktop headers but needs no Cocoa or AVFoundation.
+single_version_override(
+    module_name = "opencv",
+    patches = ["//third_party/open_vins:opencv.patch"],
+)

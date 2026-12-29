@@ -1,0 +1,87 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+# OpenCV 5 no longer includes geometry.hpp from opencv.hpp. OpenVINS
+# uses undistortPoints in its inline camera methods.
+GEOMETRY_INCLUDE = [
+    "-include",
+    "opencv2/geometry.hpp",
+]
+
+# Keep OpenCV headers out of print.cpp. They pull in the macOS __assert
+# macro, which collides with the function defined in that file.
+cc_library(
+    name = "printer",
+    srcs = ["ov_core/src/utils/print.cpp"],
+    hdrs = ["ov_core/src/utils/print.h"],
+)
+
+cc_library(
+    name = "ov_core",
+    srcs = glob(
+        ["ov_core/src/**/*.cpp"],
+        exclude = [
+            "ov_core/src/test_*.cpp",
+            "ov_core/src/utils/print.cpp",
+        ],
+    ),
+    hdrs = glob(["ov_core/src/**/*.h"]),
+    copts = GEOMETRY_INCLUDE,
+    defines = [
+        "ROS_AVAILABLE=0",
+        "ENABLE_ARUCO_TAGS=0",
+    ],
+    includes = ["ov_core/src"],
+    deps = [
+        ":printer",
+        "@boost.date_time",
+        "@boost.filesystem",
+        "@eigen",
+        "@opencv//:headless",
+    ],
+)
+
+cc_library(
+    name = "ov_init",
+    srcs = glob(
+        ["ov_init/src/**/*.cpp"],
+        exclude = ["ov_init/src/test_*.cpp"],
+    ),
+    hdrs = glob(["ov_init/src/**/*.h"]),
+    copts = GEOMETRY_INCLUDE,
+    includes = ["ov_init/src"],
+    deps = [
+        ":ov_core",
+        "@ceres-solver//:ceres",
+        "@eigen",
+        "@opencv//:headless",
+    ],
+)
+
+cc_library(
+    name = "ov_msckf",
+    srcs = glob(
+        ["ov_msckf/src/**/*.cpp"],
+        exclude = [
+            "ov_msckf/src/ros/**",
+            "ov_msckf/src/ros1_serial_msckf.cpp",
+            "ov_msckf/src/run_*.cpp",
+            "ov_msckf/src/test_*.cpp",
+        ],
+    ),
+    hdrs = glob(
+        ["ov_msckf/src/**/*.h"],
+        exclude = ["ov_msckf/src/ros/**"],
+    ),
+    copts = GEOMETRY_INCLUDE,
+    includes = ["ov_msckf/src"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":ov_core",
+        ":ov_init",
+        "@boost.date_time",
+        "@boost.filesystem",
+        "@boost.math",
+        "@eigen",
+        "@opencv//:headless",
+    ],
+)

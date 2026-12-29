@@ -1,0 +1,22 @@
+--- MODULE.bazel
++++ MODULE.bazel
+@@ -25,2 +25,4 @@
+     repo_name = "com_github_google_benchmark",
+ )
++
++bazel_dep(name = "rules_cc", version = "0.2.19")
+--- BUILD
++++ BUILD
+@@ -34,1 +34,2 @@
++load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+ load("//:bazel/ceres.bzl", "ceres_library")
+--- bazel/ceres.bzl
++++ bazel/ceres.bzl
+@@ -31,1 +31,3 @@
++load("@rules_cc//cc:defs.bzl", "cc_library")
++
+ CERES_SRCS = ["internal/ceres/" + filename for filename in [
+@@ -164,2 +166,2 @@
+-    native.cc_library(
++    cc_library(
+         name = name,
