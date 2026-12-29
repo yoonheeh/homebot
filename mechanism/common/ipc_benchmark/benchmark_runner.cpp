@@ -1,0 +1,208 @@
+#include "benchmark_runner.h"
+
+#include <poll.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cerrno>
+#include <cstdio>
+#include <stdexcept>
+#include <system_error>
+#include <thread>
+
+#include "metrics.h"
+#include "stream_io.h"
+
+namespace ipc {
+namespace {
+using namespace std::chrono_literals;
+using Clock = std::chrono::steady_clock;
+constexpr uint64_t second = 1000000000;
+
+struct Completion {
+  uint64_t start_ns, sent, close_ns;
+};
+
+uint64_t now_ns() {
+  timespec t;
+  if (clock_gettime(CLOCK_MONOTONIC, &t))
+    throw std::system_error(errno, std::generic_category(), "clock_gettime");
+  return t.tv_sec * second + t.tv_nsec;
+}
+
+void require_read(int fd, void* data, size_t size, Deadline until) {
+  size_t offset = 0;
+  auto status = read_until(fd, data, size, offset, until);
+  if (status == ReadResult::timeout) throw std::runtime_error("control timeout");
+  if (status == ReadResult::closed) throw std::runtime_error("peer exited");
+}
+
+nlohmann::json send_run(const Settings& s, TransportFactory& factory,
+                        int done, int replies) {
+  Payload data(s.bytes, 'x');
+  auto publisher = factory.publisher(Clock::now() + s.timeout);
+  char ready;
+  require_read(replies, &ready, 1, Clock::now() + s.timeout);
+  if (ready != 'R') throw std::runtime_error("invalid readiness reply");
+
+  Completion completion{};
+  const auto origin = Clock::now();
+  for (uint64_t id = 0; id < s.count; ++id) {
+    std::this_thread::sleep_until(origin + std::chrono::nanoseconds(id * second / s.hz));
+    // A publisher may still accept messages after its subscriber has died.
+    pollfd peer{replies, POLLIN, 0};
+    int state;
+    do {
+      state = poll(&peer, 1, 0);
+    } while (state < 0 && errno == EINTR);
+    if (state < 0) throw std::system_error(errno, std::generic_category(), "poll");
+    if (state) throw std::runtime_error("receiver exited during send");
+    const auto deadline = Clock::now() + s.timeout;
+    const auto stamp = now_ns();
+    publisher->publish({id, stamp}, data, deadline);
+    if (!id) completion.start_ns = stamp;
+    ++completion.sent;
+  }
+  completion.close_ns = now_ns() + second;
+  write_all(done, &completion, sizeof completion, Clock::now() + s.timeout);
+
+  // Keep the publisher alive until the receiver acknowledges with its report.
+  const auto deadline = Clock::now() + 1s + s.timeout;
+  uint32_t size;
+  require_read(replies, &size, sizeof size, deadline);
+  if (size > 65536) throw std::runtime_error("invalid report length");
+  std::string report(size, '\0');
+  require_read(replies, report.data(), size, deadline);
+  return nlohmann::json::parse(report);
+}
+
+void receive_run(const Settings& s, TransportFactory& factory, int done,
+                 int replies, pid_t sender) {
+  Payload data(s.bytes);
+  std::vector<Receipt> receipts;
+  receipts.reserve(s.count);
+  std::vector<bool> seen(s.count);
+  auto subscriber = factory.subscriber(Clock::now() + s.timeout);
+  write_all(replies, "R", 1, Clock::now() + s.timeout);
+
+  Completion completion{};
+  bool finished = false;
+  Header header{};
+  while (true) {
+    // Completion may overtake data or arrive after all frames. It is a single
+    // atomic pipe write, independent of the measured transport.
+    if (!finished) {
+      auto n = read(done, &completion, sizeof completion);
+      if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
+        throw std::system_error(errno, std::generic_category(), "completion");
+      if (n >= 0) {
+        if (n != sizeof completion || completion.sent != s.count)
+          throw std::runtime_error("incomplete send");
+        finished = true;
+      }
+    }
+    if (finished && receipts.size() == s.count) break;
+    auto until = Clock::now() + 10ms;
+    if (finished) {
+      const auto now = now_ns();
+      if (now > completion.close_ns) break;
+      until = std::min(until, Clock::now() + std::chrono::nanoseconds(completion.close_ns - now));
+    }
+    const auto result = subscriber->receive_until(header, data, until);
+    if (result == ReadResult::timeout) continue;
+    if (result == ReadResult::closed) {
+      if (!finished) {
+        require_read(done, &completion, sizeof completion, Clock::now() + s.timeout);
+        if (completion.sent != s.count) throw std::runtime_error("incomplete send");
+      }
+      break;
+    }
+    const auto stamp = now_ns();
+    if (header.id >= s.count || data.size() != s.bytes)
+      throw std::runtime_error("invalid frame");
+    if (!seen[header.id]) {
+      seen[header.id] = true;
+      receipts.push_back({header.id, header.sent_ns, stamp});
+    }
+  }
+
+  auto result = summarize(completion.sent, s.bytes, completion.start_ns,
+                          completion.close_ns, receipts);
+  result.update({{"transport", factory.name()}, {"sender_pid", sender},
+                 {"receiver_pid", getpid()}, {"payload_bytes", s.bytes},
+                 {"rate_hz", s.hz}, {"grace_ms", 1000}});
+  const auto report = result.dump();
+  const uint32_t size = report.size();
+  const auto until = Clock::now() + s.timeout;
+  write_all(replies, &size, sizeof size, until);
+  write_all(replies, report.data(), size, until);
+}
+
+void wait_for_child(pid_t child, Deadline until) {
+  int status;
+  while (true) {
+    const auto result = waitpid(child, &status, WNOHANG);
+    if (result == child) {
+      if (!WIFEXITED(status) || WEXITSTATUS(status))
+        throw std::runtime_error("receiver failed");
+      return;
+    }
+    if (result < 0 && errno != EINTR)
+      throw std::system_error(errno, std::generic_category(), "waitpid");
+    if (Clock::now() >= until) throw std::runtime_error("receiver exit timeout");
+    std::this_thread::sleep_for(1ms);
+  }
+}
+
+struct IgnoreBrokenPipe {
+  decltype(SIG_IGN) previous = signal(SIGPIPE, SIG_IGN);
+  ~IgnoreBrokenPipe() { signal(SIGPIPE, previous); }
+};
+}  // namespace
+
+nlohmann::json run_benchmark(const Settings& s, TransportFactory& factory) {
+  if (!s.bytes || !s.hz || !s.count || s.count > 1000000 ||
+      s.bytes > 16777216 || s.hz > 1000000 || s.timeout <= 0ms)
+    throw std::invalid_argument("invalid benchmark settings");
+  IgnoreBrokenPipe guard;
+  auto done = Channel::pipe_pair();
+  auto replies = Channel::pipe_pair();
+  const auto sender = getpid();
+  const auto child = fork();
+  if (child < 0) throw std::system_error(errno, std::generic_category(), "fork");
+  if (!child) {
+    done.writer.reset();
+    replies.reader.reset();
+    try {
+      receive_run(s, factory, done.reader.get(), replies.writer.get(), sender);
+      _exit(0);
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "receiver: %s\n", e.what());
+      _exit(1);
+    }
+  }
+  done.reader.reset();
+  replies.writer.reset();
+  nlohmann::json report;
+  try {
+    report = send_run(s, factory, done.writer.get(), replies.reader.get());
+    wait_for_child(child, Clock::now() + s.timeout);
+  } catch (...) {
+    int status;
+    // Only signal a child we still own.
+    pid_t state;
+    do {
+      state = waitpid(child, &status, WNOHANG);
+    } while (state < 0 && errno == EINTR);
+    if (!state) {
+      kill(child, SIGKILL);
+      while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+    }
+    throw;
+  }
+  return report;
+}
+}  // namespace ipc
