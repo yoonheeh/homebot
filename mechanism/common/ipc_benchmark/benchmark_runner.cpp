@@ -26,9 +26,9 @@ struct Completion {
   uint64_t start_ns, sent, close_ns;
 };
 
-uint64_t now_ns() {
+uint64_t now_ns(clockid_t clock = CLOCK_MONOTONIC) {
   timespec t;
-  if (clock_gettime(CLOCK_MONOTONIC, &t))
+  if (clock_gettime(clock, &t))
     throw std::system_error(errno, std::generic_category(), "clock_gettime");
   return t.tv_sec * second + t.tv_nsec;
 }
@@ -43,12 +43,14 @@ void require_read(int fd, void* data, size_t size, Deadline until) {
 nlohmann::json send_run(const Settings& s, TransportFactory& factory,
                         int done, int replies) {
   Payload data(s.bytes, 'x');
+  if (s.wheel) std::copy_n(wheel_json, s.bytes, data.begin());
   auto publisher = factory.publisher(Clock::now() + s.timeout);
   char ready;
   require_read(replies, &ready, 1, Clock::now() + s.timeout);
   if (ready != 'R') throw std::runtime_error("invalid readiness reply");
 
   Completion completion{};
+  const auto cpu_start = s.cpu ? now_ns(CLOCK_PROCESS_CPUTIME_ID) : 0;
   const auto origin = Clock::now();
   for (uint64_t id = 0; id < s.count; ++id) {
     std::this_thread::sleep_until(origin + std::chrono::nanoseconds(id * second / s.hz));
@@ -67,6 +69,7 @@ nlohmann::json send_run(const Settings& s, TransportFactory& factory,
     ++completion.sent;
   }
   completion.close_ns = now_ns() + second;
+  if (s.cpu) s.cpu->sender_ns = now_ns(CLOCK_PROCESS_CPUTIME_ID) - cpu_start;
   write_all(done, &completion, sizeof completion, Clock::now() + s.timeout);
 
   // Keep the publisher alive until the receiver acknowledges with its report.
@@ -76,6 +79,7 @@ nlohmann::json send_run(const Settings& s, TransportFactory& factory,
   if (size > 65536) throw std::runtime_error("invalid report length");
   std::string report(size, '\0');
   require_read(replies, report.data(), size, deadline);
+  if (s.cpu) require_read(replies, &s.cpu->receiver_ns, sizeof(uint64_t), deadline);
   return nlohmann::json::parse(report);
 }
 
@@ -86,6 +90,7 @@ void receive_run(const Settings& s, TransportFactory& factory, int done,
   receipts.reserve(s.count);
   std::vector<bool> seen(s.count);
   auto subscriber = factory.subscriber(Clock::now() + s.timeout);
+  const auto cpu_start = s.cpu ? now_ns(CLOCK_PROCESS_CPUTIME_ID) : 0;
   write_all(replies, "R", 1, Clock::now() + s.timeout);
 
   Completion completion{};
@@ -129,6 +134,7 @@ void receive_run(const Settings& s, TransportFactory& factory, int done,
     }
   }
 
+  const auto cpu_ns = s.cpu ? now_ns(CLOCK_PROCESS_CPUTIME_ID) - cpu_start : 0;
   auto result = summarize(completion.sent, s.bytes, completion.start_ns,
                           completion.close_ns, receipts);
   result.update({{"transport", factory.name()}, {"sender_pid", sender},
@@ -139,6 +145,7 @@ void receive_run(const Settings& s, TransportFactory& factory, int done,
   const auto until = Clock::now() + s.timeout;
   write_all(replies, &size, sizeof size, until);
   write_all(replies, report.data(), size, until);
+  if (s.cpu) write_all(replies, &cpu_ns, sizeof cpu_ns, until);
 }
 
 void wait_for_child(pid_t child, Deadline until) {
@@ -164,7 +171,7 @@ struct IgnoreBrokenPipe {
 }  // namespace
 
 nlohmann::json run_benchmark(const Settings& s, TransportFactory& factory) {
-  if (!s.bytes || !s.hz || !s.count || s.count > 1000000 ||
+  if ((s.wheel && s.bytes != sizeof wheel_json - 1) || !s.bytes || !s.hz || !s.count || s.count > 1000000 ||
       s.bytes > 16777216 || s.hz > 1000000 || s.timeout <= 0ms)
     throw std::invalid_argument("invalid benchmark settings");
   IgnoreBrokenPipe guard;

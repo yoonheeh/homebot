@@ -46,7 +46,7 @@ cc_library(
 cc_binary(
     name = "ipc_benchmark",
     srcs = ["main.cpp"],
-    deps = [":benchmark_runner", ":unix_socket"],
+    deps = [":benchmark_runner", ":unix_socket", ":zeromq"],
 )
 
 sh_test(
@@ -73,4 +73,17 @@ cc_test(
         ":unix_socket",
         "@googletest//:gtest_main",
     ],
+)
+
+cc_library(
+    name = "zeromq",
+    srcs = ["transports/zeromq.cpp"],
+    hdrs = ["transports/zeromq.h"],
+    deps = [":stream_io", ":transport", "@cppzmq", "@libzmq"],
+)
+
+cc_test(
+    name = "zeromq_test",
+    srcs = ["tests/zeromq_test.cpp"],
+    deps = [":zeromq", "@googletest//:gtest_main"],
 )
