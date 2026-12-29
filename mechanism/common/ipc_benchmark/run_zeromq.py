@@ -1,6 +1,7 @@
 """Run from the repository root after an exclusive Firefly reservation."""
 
 import datetime
+import hashlib
 import json
 import pathlib
 import re
@@ -29,6 +30,7 @@ def timestamp():
 
 def collect(output):
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    digest = hashlib.sha256(pathlib.Path(BINARY).read_bytes()).hexdigest()
     board = remote("hostname && uname -m").stdout.splitlines()
     if len(board) != 2 or board[1] != "aarch64":
         raise RuntimeError(board)
@@ -45,7 +47,7 @@ def collect(output):
                                       "--cpu", "process"])
                 start = timestamp()
                 result = remote(command, check=False)
-                row = dict(board=board[0], arch=board[1], revision=revision,
+                row = dict(board=board[0], arch=board[1], revision=revision, sha256=digest,
                            run=f"{directory}/{trial}/{kind}", kind=kind,
                            command=command, start=start, finish=timestamp(),
                            status=result.returncode, stdout=result.stdout,

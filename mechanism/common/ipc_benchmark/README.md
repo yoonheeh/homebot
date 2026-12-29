@@ -54,7 +54,7 @@ ipc_benchmark --transport zeromq --bytes 614400 --hz 10 --count 100 --cpu proces
   loop, including any drain work. Neither includes summarizing or shutdown.
   Sum both counters and divide by 1e6 for CPU milliseconds per run.
 - Each JSON line keeps the original stdout and stderr strings, exit status,
-  command, board hostname, architecture, source revision, unique run path and
+  command, board hostname, architecture, source revision, binary SHA-256, unique run path and
   host UTC start and finish times around SSH. Parse both strings with
   `json.loads` on success. The script saves failures and stops. Keep the file
   and use a new filename for a retry. SSH times are for ordering only.

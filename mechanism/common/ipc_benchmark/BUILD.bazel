@@ -79,6 +79,7 @@ cc_library(
     name = "zeromq",
     srcs = ["transports/zeromq.cpp"],
     hdrs = ["transports/zeromq.h"],
+    linkopts = ["-lpthread"],
     deps = [":stream_io", ":transport", "@cppzmq", "@libzmq"],
 )
 
