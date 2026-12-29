@@ -61,7 +61,7 @@ to stderr. Record the exit status and discard output on failure.
   in sorted delays. `max_us` is the largest. `jitter_us` is the mean absolute
   difference between consecutive delays in arrival order. Undefined values are null.
 - `bytes_per_second` divides delivered payload bytes by elapsed seconds from the
-  first send through the last accepted receipt. No deliveries give zero.
+  first send through the last accepted receipt. No deliveries give zero. A zero-length delivery interval gives null.
   Short runs include the first payload without a preceding pacing interval.
 
 For another transport, replace the frame I/O in local_transport.cpp and the

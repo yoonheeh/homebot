@@ -30,6 +30,12 @@ TEST(Metrics, NearestRankWithDistinctUpperPercentiles) {
   EXPECT_EQ(result.at("loss_fraction"), 0);
 }
 
+TEST(Metrics, ZeroElapsedTimeKeepsLatencyButHasNoRate) {
+  const auto result = summarize(1, 64, 100, 500, {{0, 100, 100}});
+  EXPECT_EQ(result.at("p50_us"), 0);
+  EXPECT_TRUE(result.at("bytes_per_second").is_null());
+}
+
 TEST(Metrics, NoReceiptsOrOnlyOne) {
   const auto empty = summarize(2, 100, 100, 500, {});
   EXPECT_EQ(empty.at("loss_fraction"), 1);

@@ -31,8 +31,10 @@ nlohmann::json summarize(uint64_t sent, uint64_t payload_bytes, uint64_t start_n
                            {"p50_us", nullptr}, {"p95_us", nullptr},
                            {"p99_us", nullptr}, {"max_us", nullptr}};
   if (!n) return result;
-  if (end_ns == start_ns) throw std::invalid_argument("zero elapsed time");
-  result["bytes_per_second"] = 1e9 * payload_bytes * n / (end_ns - start_ns);
+  if (end_ns == start_ns)
+    result["bytes_per_second"] = nullptr;
+  else
+    result["bytes_per_second"] = 1e9 * payload_bytes * n / (end_ns - start_ns);
   if (n > 1) result["jitter_us"] = variation / (n - 1);
   std::sort(delays.begin(), delays.end());
   auto rank = [&](size_t percent) { return delays[(percent * n - 1) / 100]; };
