@@ -3,6 +3,7 @@
 
 #include <signal.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -10,6 +11,7 @@
 #include <cerrno>
 #include <charconv>
 #include <chrono>
+#include <exception>
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
@@ -82,12 +84,17 @@ int run(const Settings& s) {
   int pair[2];
   if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair))
     throw std::system_error(errno, std::generic_category(), "socketpair");
+  // Bound each blocked operation without limiting the duration of a healthy run.
+  const timeval timeout{5, 0};
+  for (int fd : pair)
+    for (int option : {SO_RCVTIMEO, SO_SNDTIMEO})
+      if (setsockopt(fd, SOL_SOCKET, option, &timeout, sizeof timeout))
+        throw std::system_error(errno, std::generic_category(), "setsockopt");
   const auto sender = getpid();
   const auto child = fork();
   if (child < 0) throw std::system_error(errno, std::generic_category(), "fork");
   if (!child) {
     close(pair[0]);
-    alarm(s.count / s.hz + 30);
     receive_run(pair[1], s, sender);
     close(pair[1]);
     return 0;
@@ -101,9 +108,19 @@ int run(const Settings& s) {
   }
   close(pair[0]);
   int status;
-  while (waitpid(child, &status, 0) < 0)
-    if (errno != EINTR)
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (true) {
+    if (failure) kill(child, SIGKILL);
+    const auto result = waitpid(child, &status, failure ? 0 : WNOHANG);
+    if (result == child) break;
+    if (result < 0) {
+      if (errno == EINTR) continue;
       throw std::system_error(errno, std::generic_category(), "waitpid");
+    }
+    if (std::chrono::steady_clock::now() >= deadline)
+      failure = std::make_exception_ptr(std::runtime_error("receiver timed out"));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
   if (failure) std::rethrow_exception(failure);
   if (!WIFEXITED(status) || WEXITSTATUS(status))
     throw std::runtime_error("receiver failed or timed out");

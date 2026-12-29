@@ -11,11 +11,11 @@ TEST(Metrics, UsesReceiptOrderAndCountsEachIdOnceThroughCutoff) {
                                  {4, 40000, 44000}, {5, 42000, 44001}});
   EXPECT_EQ(result.at("received"), 4);
   EXPECT_EQ(result.at("lost"), 2);
-  EXPECT_DOUBLE_EQ(result.at("loss_fraction").get<double>(), 2.0 / 6);
+  EXPECT_EQ(result.at("loss_fraction").get<double>(), 2.0 / 6);
   EXPECT_EQ(result.at("p50_us"), 2);
   EXPECT_EQ(result.at("max_us"), 25);
   EXPECT_EQ(result.at("jitter_us"), 15);
-  EXPECT_DOUBLE_EQ(result.at("bytes_per_second").get<double>(), 256e9 / 44000);
+  EXPECT_EQ(result.at("bytes_per_second").get<double>(), 256e9 / 44000);
 }
 
 TEST(Metrics, NearestRankWithDistinctUpperPercentiles) {

@@ -15,14 +15,14 @@ bazel run //mechanism/common/ipc_benchmark -- 614400 10 100
 ## Repeat on a Firefly
 
 Reserve an idle Linux ARM64 board for exclusive use. Set BOARD to its SSH login
-with a verified host key and key-based access. The board needs an executable
+with a verified host key and key-based access. The board needs an existing ~/homebot directory and an executable
 temporary directory. Run the following in Bash on the development machine.
 Each invocation appends four JSON objects to firefly.jsonl in the current directory.
 Run three times for twelve samples. Use a fresh output path for a new comparison.
 
 ```bash
 set -e
-BOARD=firefly@88.88.88.165
+BOARD=firefly@88.88.88.161
 opts=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=5)
 bazel build --config=arm64 //mechanism/common/ipc_benchmark
 ssh "${opts[@]}" "$BOARD" 'hostname && uname -m' >&2
@@ -38,7 +38,7 @@ python3 -c 'import json,sys; [print(json.loads(line)) for line in sys.stdin]' < 
 ```
 
 Release the board after the final run. The receiver exits after reporting and
-the sender waits for it. No filesystem socket or persistent service is created.
+the sender waits for it. Socket operations and the final wait time out after five seconds. No filesystem socket or persistent service is created.
 
 ## Read the result
 
