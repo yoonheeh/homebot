@@ -1,0 +1,17 @@
+--- BUILD.bazel
++++ BUILD.bazel
+@@ -257,2 +257,14 @@
++# The umbrella header includes highgui and videoio even for headless consumers.
++cc_library(
++    name = "headless",
++    hdrs = glob([
++        "modules/highgui/include/**/*.hpp",
++        "modules/videoio/include/**/*.hpp",
++    ]),
++    includes = ["modules/highgui/include", "modules/videoio/include"],
++    visibility = ["//visibility:public"],
++    deps = [":" + module for module in CONFIG_NON_DESKTOP["modules"]],
++)
++
+ cc_library(
+     name = "opencv",

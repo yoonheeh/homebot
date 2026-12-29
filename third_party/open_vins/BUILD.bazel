@@ -1,0 +1,7 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+
+cc_binary(
+    name = "smoke_test",
+    srcs = ["smoke_test.cpp"],
+    deps = ["@open_vins//:ov_msckf"],
+)
