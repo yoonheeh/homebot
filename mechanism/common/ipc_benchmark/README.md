@@ -15,8 +15,10 @@ bazel run //mechanism/common/ipc_benchmark -- 614400 10 100
 ## Repeat on a Firefly
 
 Reserve an idle Linux ARM64 board for exclusive use. Set BOARD to its SSH login
-with a verified host key and key-based access. The board needs an existing ~/homebot directory and an executable
-temporary directory. Run the following in Bash on the development machine.
+with a verified host key and key-based access. If SSH needs a specific key,
+set `FIREFLY_IDENTITY` to its private key path before running the commands.
+For example, use `export FIREFLY_IDENTITY="$HOME/.ssh/id_ed25519_firefly"`.
+The board needs an existing `~/homebot` directory and an executable temporary directory. Run the following in Bash on the development machine.
 Each invocation appends four JSON objects to firefly.jsonl in the current directory.
 Run three times for twelve samples. Use a fresh output path for a new comparison.
 
@@ -25,7 +27,10 @@ Run three times for twelve samples. Use a fresh output path for a new comparison
 set -e
 BOARD=firefly@88.88.88.161
 opts=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=5)
-bazel build --config=arm64 //mechanism/common/ipc_benchmark
+if [[ -n "${FIREFLY_IDENTITY:-}" ]]; then
+  opts+=(-i "$FIREFLY_IDENTITY" -o IdentitiesOnly=yes)
+fi
+bazel build --lockfile_mode=off --config=arm64 //mechanism/common/ipc_benchmark
 ssh "${opts[@]}" "$BOARD" 'hostname && uname -m' >&2
 dir=$(ssh "${opts[@]}" "$BOARD" 'mktemp -d /tmp/ipc.XXXXXXXX')
 trap 'ssh "${opts[@]}" "$BOARD" "rm -f $dir/ipc_benchmark && rmdir $dir"' EXIT
