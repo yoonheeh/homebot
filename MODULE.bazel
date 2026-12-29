@@ -104,3 +104,11 @@ single_version_override(
     module_name = "opencv",
     patches = ["//third_party/open_vins:opencv.patch"],
 )
+
+# Standalone Linux ARM64 C bindings include the Rust runtime in libzenohc.a.
+http_archive(
+    name = "zenoh_c_arm64",
+    build_file = "//third_party/zenoh:zenoh.BUILD.bazel",
+    sha256 = "0fdafdf08cee6f0da361735da159cd6cbe4dfcf351ee578cb0ea9f05ce083b47",
+    urls = ["https://github.com/eclipse-zenoh/zenoh-c/releases/download/1.10.2/zenoh-c-1.10.2-aarch64-unknown-linux-gnu-standalone.zip"],
+)

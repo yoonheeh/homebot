@@ -1,0 +1,14 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+cc_library(
+    name = "zenohc",
+    srcs = ["lib/libzenohc.a"],
+    hdrs = glob(["include/*.h"]),
+    includes = ["include"],
+    linkopts = ["-ldl", "-lpthread", "-lm", "-lrt"],
+    target_compatible_with = [
+        "@platforms//cpu:aarch64",
+        "@platforms//os:linux",
+    ],
+    visibility = ["//visibility:public"],
+)
