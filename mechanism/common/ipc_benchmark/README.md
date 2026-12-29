@@ -16,6 +16,16 @@ bazel run //mechanism/common/ipc_benchmark -- 614400 10 100
 
 ## Collect separate ZeroMQ workloads on Firefly
 
+The [nine Firefly runs](results/zeromq.jsonl) at `a656bc4` delivered all 2,250
+messages. Each range below spans three runs. CPU is the sum of sender and
+receiver process time per run. These results cover each workload separately.
+
+| Workload | p50 (µs) | p99 (µs) | Largest delay (µs) | CPU (ms) |
+|---|---:|---:|---:|---:|
+| Wheel | 568–642 | 678–709 | 898 | 229–282 |
+| RGB | 1711–2136 | 2340–3828 | 4129 | 355–433 |
+| Depth | 2074–2374 | 3643–5304 | 5681 | 293–350 |
+
 Reserve exclusive access first. Run these commands from a clean checkout on the
 development host with the SSH key and verified host key for this board. Use a
 fresh output filename. Release the board when the script has finished.
