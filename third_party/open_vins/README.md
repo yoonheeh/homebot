@@ -70,6 +70,9 @@ terminal reports the root mean square of each error across all processed frames.
 
 ### Check for accuracy regressions
 
+Routine pre-push and CI checks skip this slow simulation. Run it explicitly
+when changing OpenVINS or its simulation inputs.
+
 Run the optimized test with Python 3.9 or newer on the host. It writes fresh
 CSVs in Bazel's test directory and needs no Rerun installation.
 
