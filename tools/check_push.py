@@ -33,17 +33,7 @@ def bazel(action, *args):
         sys.exit(f"Fix the errors above and retry: {shlex.join(cmd)}")
 
 
-def main():
-    if git("rev-parse", "--show-prefix").strip():
-        sys.exit("Run python3 tools/check_push.py from the repository root.")
-    head = clean_head()
-    try:
-        base = git("merge-base", "refs/remotes/origin/main", head).strip().decode()
-    except subprocess.CalledProcessError:
-        sys.exit(
-            "No common base with origin/main. Run git fetch origin main and retry."
-        )
-
+def run_bazel_checks(base, head):
     paths = git("diff", "--name-only", "-z", "--diff-filter=ACMRT", base, head, "--")
     sources = []
     for name in os.fsdecode(paths).split("\0"):
@@ -62,11 +52,31 @@ def main():
             )
         sources.append("./" + name)
 
-    print(f"Checking {head} against {base}", flush=True)
     if sources:
         bazel("run", "//tools/format:format.check", "--", *sources)
     bazel("test", "//...", "--build_tests_only", "--test_output=errors")
     bazel("build", "//apps/...")
+
+
+def main():
+    if git("rev-parse", "--show-prefix").strip():
+        sys.exit("Run python3 tools/check_push.py from the repository root.")
+    head = clean_head()
+    try:
+        base = git("merge-base", "refs/remotes/origin/main", head).strip().decode()
+    except subprocess.CalledProcessError:
+        sys.exit(
+            "No common base with origin/main. Run git fetch origin main and retry."
+        )
+
+    print(f"Checking {head} against {base}", flush=True)
+    # Include deletions and both sides of renames, even for code moved to .md.
+    paths = git("diff", "--name-only", "-z", "--no-renames", base, head, "--")
+    names = paths.rstrip(b"\0").split(b"\0")
+    if paths and all(name.endswith(b".md") for name in names):
+        print("Skipping Bazel because only Markdown files changed.")
+    else:
+        run_bazel_checks(base, head)
     if clean_head() != head:
         sys.exit("HEAD changed while checking. Run python3 tools/check_push.py again.")
     print(f"Checks passed for {head}")

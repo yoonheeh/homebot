@@ -87,6 +87,24 @@ exit "${LFS_EXIT:-0}"''',
         )
         self.git("push", "target", "HEAD:refs/heads/again")
 
+    def test_docs_push_still_runs_lfs(self):
+        self.manage("install")
+        (self.repo / "README.md").touch()
+        self.git("add", "README.md")
+        self.git("commit", "-qm", "docs")
+        head = self.git("rev-parse", "HEAD")
+        for code in (7, 0):
+            self.log.write_bytes(b"")
+            self.env["LFS_EXIT"] = str(code)
+            self.git("push", "target", "HEAD:refs/heads/docs", ok=not code)
+            self.assertEqual(
+                self.log.read_bytes(),
+                b"pre-push\0target\0"
+                + bytes(self.remote)
+                + b"\0"
+                + f"HEAD {head} refs/heads/docs {'0' * len(head)}\n".encode(),
+            )
+
     def test_linked_checkout(self):
         other = self.root / "linked"
         self.git("worktree", "add", "-q", "--detach", other)
