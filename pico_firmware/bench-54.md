@@ -33,6 +33,14 @@ Counts are differences between diagnostic samples. They exclude the time before 
 
 Repeated the SIGSTOP and SIGKILL tests after 50 zero-speed commands. The first disarmed reports showed command ages of 120.256 ms and 100.260 ms respectively. Invalid and continuous malformed traffic did not prevent expiry. A 500 ms USB data interruption advanced the session without a reset. After killing and restarting the updated ARM64 controller, the new process sent no commands and reported a timeout and disarmed state.
 
+## Firefly installation and passive estimation
+
+The installed `~/homebot/bin/control` and `~/homebot/bin/run_estimator` matched the ARM64 build checksums. Both opened the Pico via its `/dev/serial/by-id/` symlink. No arm or drive commands were sent during this check.
+
+The estimator published 104 finite CSV rows in about five seconds. After the first four rows the reported pose age ranged from 0.325 to 19.973 ms, with a median of 9.988 ms. A concurrent controller failed to acquire the serial lock. The estimator exited cleanly on SIGINT. The controller then received control feedback and diagnostic packets, reported disarmed and sent zero commands.
+
+There was no `data/robot_calibration.txt` on Firefly, so the estimator used its built-in wheel geometry. The final logged pose was x = 0, y = 0 and heading = −11.25°. There was no independent heading reference. These checks establish serial compatibility and pose updates only. [Encoder calibration rework](https://github.com/yoonheeh/homebot/issues/77) remains separate.
+
 ## Remaining verification
 
 The 100 ms command deadline is provisional. Neither the maximum delay to removal of drive nor wheel stopping time was measured. The read pause exercised USB backpressure. There was no forced I²C stall, masked-interrupt test, physical USB cable removal or powered motor test. Follow the [bench procedure](README.md#verification) before accepting a physical stopping bound.

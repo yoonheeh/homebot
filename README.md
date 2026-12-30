@@ -96,13 +96,24 @@ Build the host and Pico from the same revision. The Pico sends sensor readings, 
 
 ```sh
 bazel build //apps/manual_control:control //apps/manual_control:run_estimator
-bazel test //pico_firmware:command_test
+bazel test //pico_firmware:command_test //apps/manual_control:estimator_test
 ```
 
-Choose one program per serial device. Both use `/dev/ttyACM0` by default and take an exclusive lock.
+Choose one program per serial device. Both use `/dev/ttyACM0` by default and take an exclusive lock. For a stable path across reconnects, run `ls -l /dev/serial/by-id/` on Firefly and pass the matching symlink to either program with `--port`.
 
 * **Passive estimation** — `bazel run //apps/manual_control:run_estimator` reads sensor packets and skips diagnostics. It sends no motor commands.
 * **Manual control** — `bazel run //apps/manual_control:control -- --mode real` needs an interactive terminal. At the disarmed prompt, type **!** then **Enter**. Wait for **ARMED** before driving with WASD. Press **X** to quit. Read [the log fields](pico_firmware/README.md#reading-the-logs) to distinguish lost commands from lost feedback.
+
+### Deploying the host programs
+
+After confirming board access and stopping previous readers, deploy both matching binaries from the same checkout. Each command copies one program to `~/homebot/bin` without starting it. Replace `user@host` with the configured SSH destination.
+
+```sh
+bazel run --config=arm64 //apps/manual_control:deploy_control -- user@host
+bazel run --config=arm64 //apps/manual_control:deploy_estimator -- user@host
+```
+
+On Firefly, run `cd ~/homebot` so the estimator finds its default calibration file. Use `bin/run_estimator --port DEVICE [CALIBRATION_FILE]` with the actual device path and optional calibration file. The existing positional calibration argument still works. The estimator prints CSV rows with x, y, heading and pose age in milliseconds. Stop it with Ctrl+C before starting `bin/control --mode real --port DEVICE`.
 
 The Pico starts disarmed. After 100 ms without a valid command it requests zero PWM and requires fresh arming. This provisional deadline excludes interrupt and output delays. Verify the [bench procedure](pico_firmware/README.md#verification) before relying on stopping behavior. Never automate the arming keys on restart.
 

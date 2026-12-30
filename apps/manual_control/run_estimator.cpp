@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -100,14 +101,36 @@ struct ClogRedirector {
 };
 
 int main(int argc, char *argv[]) {
+  std::string port_name = "/dev/ttyACM0";
+  std::string calib_file = "data/robot_calibration.txt";
+  bool have_calibration = false;
+  auto usage = [&]() {
+    std::cerr << "Usage: " << argv[0] << " [--port DEVICE] [CALIBRATION_FILE]\n"
+              << "Defaults: /dev/ttyACM0 and data/robot_calibration.txt\n";
+  };
+  for (int i = 1; i < argc; ++i) {
+    std::string arg = argv[i];
+    if (arg == "-h" || arg == "--help") {
+      usage();
+      return 0;
+    }
+    if (arg == "--port" && i + 1 < argc && argv[i + 1][0] != '-' &&
+        argv[i + 1][0] != '\0') {
+      port_name = argv[++i];
+    } else if (!have_calibration && !arg.empty() && arg[0] != '-') {
+      calib_file = arg;
+      have_calibration = true;
+    } else {
+      usage();
+      return 1;
+    }
+  }
+
   // Redirect std::clog to logs/estimator.log and auto-create directories
   ClogRedirector redirector("logs/estimator.log");
 
   // Register the POSIX signal handler
   std::signal(SIGINT, signal_handler);
-
-  const char *port_name = "/dev/ttyACM0";
-  std::string calib_file = (argc > 1) ? argv[1] : "data/robot_calibration.txt";
 
   // Configure robot physical calibration parameters
   RobotConfig calib_config;

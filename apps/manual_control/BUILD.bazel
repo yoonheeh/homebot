@@ -1,4 +1,5 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//scripts:deploy.bzl", "deploy")
 
 cc_binary(
@@ -57,4 +58,17 @@ cc_binary(
 deploy(
     name = "deploy_control",
     binary = ":control",
+)
+
+deploy(
+    name = "deploy_estimator",
+    binary = ":run_estimator",
+)
+
+sh_test(
+    name = "estimator_test",
+    size = "small",
+    srcs = ["estimator_test.py"],
+    args = ["$(location :run_estimator)"],
+    data = [":run_estimator"],
 )

@@ -41,7 +41,8 @@ int main(int argc, char* argv[]) {
         printUsage(argv[0]);
         return 1;
       }
-    } else if (arg == "--port" && i + 1 < argc) {
+    } else if (arg == "--port" && i + 1 < argc && argv[i + 1][0] != '-' &&
+               argv[i + 1][0] != '\0') {
       serial_port = argv[++i];
     } else if (arg == "--sim-ip" && i + 1 < argc) {
       sim_ip = argv[++i];
@@ -50,6 +51,10 @@ int main(int argc, char* argv[]) {
     } else if (arg == "-h" || arg == "--help") {
       printUsage(argv[0]);
       return 0;
+    } else {
+      std::cerr << "Unknown or incomplete argument: " << arg << "\n";
+      printUsage(argv[0]);
+      return 1;
     }
   }
 
