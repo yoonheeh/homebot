@@ -222,3 +222,118 @@ Intervals must be within 1 µs of 50 ms for cameras and 5 ms for IMU and
 reference rows. This allows the observed sub-microsecond rounding while
 detecting a skipped sample. The check also compares every camera timestamp
 and cumulative IMU count against the recorded streams.
+
+## Live stereo and IMU on Firefly
+
+Build the ROS-free estimator and exercise its input reader on the host.
+
+```sh
+bazel test -c opt //third_party/open_vins:live_test //third_party/open_vins:simulation_test
+bazel build --config=arm64 -c opt //third_party/open_vins:live
+```
+
+With permission and an exclusive Firefly reservation, copy
+`bazel-bin/third_party/open_vins/live` and `third_party/open_vins/oak_live.py`
+into the same temporary directory on the board. From there run
+
+```sh
+/home/firefly/.local/bin/uv run --no-project --with depthai==3.13.0 --with opencv-python-headless python oak_live.py --seconds 60 --output poses.csv
+```
+
+Use a new output filename for each run. The executable overwrites the CSV.
+Keep the camera still facing a textured scene until the first pose appears.
+Then slowly rotate it by hand and return it to the original position to
+check the orientation response. The script opens the device directly and
+cannot share it with the manual control streamer. It sends no motor commands.
+
+- DepthAI requests 640×400 grayscale CAM_B and CAM_C frames at 15 Hz.
+  Both use device time at mid-exposure. If they differ by more than 1 ms,
+  the older image is discarded. The left timestamp identifies the pair.
+- The BMI270 supplies raw angular velocity in rad/s and acceleration in
+  m/s² at a requested 200 Hz. Both reports must have the same device time.
+  Capture passes samples through the first one after each exposure. The
+  reader rejects reversed timestamps and frames outside IMU coverage.
+- OpenCV applies the full EEPROM distortion model to each image without
+  rotating it. The estimator receives pinhole intrinsics with zero distortion
+  and each IMU-to-camera rotation and translation (converted from cm to m).
+  Raw readings preserve the sensor axes. Using already rotated readings
+  would apply the rotation twice. The estimator assumes zero time offset,
+  identity IMU scale and OpenVINS default noise values.
+- The local pipe starts with one line per camera containing fx, fy, cx, cy
+  and the first three rows of its transform. Each `I` line gives device
+  seconds, gyro xyz and acceleration xyz. Each `F` line gives device seconds
+  followed by two 256000-byte images, left then right. `E` ends the run.
+- The CSV contains fresh IMU positions in the local world frame in meters
+  and global-to-IMU JPL quaternions in xyzw order. OpenVINS can initialize
+  at rest and advance the state using zero-velocity updates. The final
+  `initialized` column reports `VioManager::initialized()`, which requires
+  the first full visual update. Stationary poses alone cannot prove tracking
+  during motion. Fewer than two fresh poses causes a nonzero exit.
+- Rates use the first and last received timestamps. Missing sequence
+  numbers measure losses between received samples, including possible
+  queue overflow. They cannot identify the cause or count unseen samples
+  at startup or shutdown. Maximum timestamp gaps are reported separately.
+
+### Check movement independently of the pose estimate
+
+For an attended test, add `--motion motion.csv --seconds 600 --stop-file done`
+to the capture command. Use fresh filenames. Run `touch done` from another
+terminal in the same directory after the movement ends. Capture stops at
+ten minutes even if the file never appears.
+
+Keep the camera still initially and confirm the timestamps in both CSVs
+advance. With a fixed textured scene, rotate the camera slightly by hand,
+then hold still again. Match rows by `device_s`. Compare the change in
+orientation and the `initialized` flag with these independent measurements.
+
+- `dx_px` and `dy_px` give the median horizontal and vertical displacement
+  of tracked points between consecutive left images. Positive means right
+  and down. Fewer than ten matches produce zero usable tracks and NaN shifts.
+  `distance_px` gives the median distance each point moved, so opposing
+  displacements do not cancel. Moving objects can affect these measurements.
+  The script retains no images on disk.
+- `peak_gyro_rad_s` is the largest gyro magnitude in the batch sent since
+  the preceding frame, including the first reading after this exposure.
+  Compare with the starting stationary readings. A peak establishes neither
+  the direction nor the total angle of a turn.
+
+The host `live_test` feeds three seconds of stationary stereo images and
+IMU samples, then a one-second 0.2 radian rotation about the optical axis.
+It requires a full visual update and an estimated rotation within 0.02
+radians of the input. This exercises the reader and estimator independently
+of the physical device.
+
+### Firefly measurements on 2026-12-30
+
+The attached OAK-D-LITE reported a BMI270 and USB HIGH speed. Its EEPROM
+gave a roughly 75 mm stereo baseline. The IMU-to-CAM_B translation matched
+the design value (6, −2, −6.439) mm. Treat it as nominal geometry.
+The first 200 stationary readings averaged (−0.601, 9.434, 1.483) m/s²,
+with magnitude 9.569 m/s², about 0.24 m/s² below the estimator's gravity
+setting. The measured mean gyro was (0.00088, 0.00250, −0.00425) rad/s.
+These measurements do not establish a calibrated bias or time offset.
+
+| 60 s stationary run | Samples | Rate | Sequence gaps | Longest interval |
+| --- | ---: | ---: | ---: | ---: |
+| CAM_B | 899 | 15.002 Hz | 0 | 66.666 ms |
+| CAM_C | 899 | 15.002 Hz | 0 | 66.668 ms |
+| Accelerometer | 12092 | 201.673 Hz | 0 | 5.213 ms |
+| Gyroscope | 12092 | 201.673 Hz | 0 | 5.213 ms |
+
+All 899 pairs passed, with at most 18 µs skew. The first fresh pose
+arrived at frame 50. Across 850 poses the largest change from the first
+was 0.88 mm and 0.024°. The visual update flag stayed zero while stationary.
+
+A second 60 s run intended to capture a turn produced 870 fresh poses
+from 899 pairs. Peak angular speed was 0.0112 rad/s, within the stationary
+run's peak of 0.0114 rad/s. No pose had the visual update flag set.
+The capture does not establish whether the chassis turned outside that
+interval. Rotation response and tracking in motion remain unverified.
+
+With `--motion` enabled, a subsequent 136 s capture delivered 2042 stereo
+pairs and 27464 samples per IMU stream without sequence gaps. All 2007
+poses matched motion rows by device timestamp. Across those rows, median
+point travel was 0.036 pixels per frame and never exceeded 0.059 pixels.
+The gyro peaked at 0.0109 rad/s. This provides a stationary baseline.
+No physical rotation was confirmed. Calibration is tracked in
+[#82](https://github.com/yoonheeh/homebot/issues/82).
