@@ -1,0 +1,8 @@
+Host homebot-firefly
+    HostName board.example.invalid
+    User your-login
+    IdentityFile ~/.ssh/your-private-key
+    IdentitiesOnly yes
+    BatchMode yes
+    StrictHostKeyChecking yes
+    ConnectTimeout 5

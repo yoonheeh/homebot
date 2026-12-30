@@ -37,5 +37,5 @@ uv run python scripts/evaluate_model.py
 uv run python scripts/setup_eval_dataset.py
 
 # Deploy host binaries to the Firefly board
-bazel run --config=arm64 //scripts:ship_to_board -- firefly@88.88.88.165
+bazel run --config=arm64 //scripts:ship_to_board -- user@host
 ```
