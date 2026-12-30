@@ -49,8 +49,6 @@ def pose(t, x, y, z, qx, qy, qz, qw, initialized, mount=None):
         tx, ty, tz = rotate(*mount[:3])
         x, y, z = x + tx, y + ty, z + tz
         dx, dy, _ = rotate(*mount[3:])
-    if not all(map(_coordinate, (x, y, z))):
-        raise ValueError("Position outside local plot range")
     heading = degrees(atan2(dy, dx)) if hypot(dx, dy) > 1e-6 else None
     return Pose(t, x, y, z, heading, initialized)
 
@@ -211,7 +209,7 @@ def _envelope(m):
         and m["version"] == 1
         and re.fullmatch("[0-9a-f]{32}", m["stream_id"])
         and type(m["seq"]) is int
-        and m["seq"] >= 0
+        and 0 <= m["seq"] < 2**64
         and _number(m["device_s"])
     )
 
@@ -258,10 +256,11 @@ def _grid(now, payload):
 
 
 class Subscriber:
-    def __init__(self, trail, mount=None):
+    def __init__(self, trail, mount=None, mapping=False):
+        self.mapping = mapping
         self.trail = trail
         self.stream = None
-        self.retired = deque(maxlen=1024)
+        self.retired = set()
         self.mount = mount
         self.grid = None
         self.exposures = deque(maxlen=512)
@@ -295,7 +294,11 @@ class Subscriber:
             stream, seq = m["stream_id"], m["seq"]
             xyz, q = m["position_m"], m["q_global_to_imu_jpl_xyzw"]
             if (
-                not _envelope(m)
+                m["version"] != 1
+                or not re.fullmatch("[0-9a-f]{32}", stream)
+                or type(seq) is not int
+                or seq < 0
+                or (self.mapping and not _envelope(m))
                 or m["frame"] != "openvins_local"
                 or m["child_frame"] != "imu"
                 or m["source"] not in ("live", "replay")
@@ -308,6 +311,8 @@ class Subscriber:
             ):
                 return
             p = pose(m["device_s"], *xyz, *q, m["initialized"], self.mount)
+            if self.mapping and not all(map(_coordinate, (p.x, p.y, p.z))):
+                return
         except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
             return
         if stream in self.retired:
@@ -316,7 +321,9 @@ class Subscriber:
         if not restart and (seq <= self.seq or p.t <= self.trail.current.t):
             return
         if restart and self.stream is not None:
-            self.retired.append(self.stream)
+            if self.mapping and len(self.retired) >= 1024:
+                return
+            self.retired.add(self.stream)
         if restart or (self.trail.current.initialized and not p.initialized):
             self.grid = None
             self.exposures.clear()
@@ -328,12 +335,12 @@ class Subscriber:
 
 def _subscribe(stack, session, sub, mapping):
     lock = Lock()
-    poses = deque(maxlen=512)
+    poses = deque(maxlen=512 if mapping else None)
     grids = deque(maxlen=3)
 
     def listen(key, queue, limit):
         def capture(sample):
-            if len(sample.payload) <= limit:
+            if not mapping or len(sample.payload) <= limit:
                 with lock:
                     queue.append((monotonic(), bytes(sample.payload)))
 
@@ -407,7 +414,7 @@ def main():
                     config.insert_json5("mode", '"client"')
                     config.insert_json5("scouting/multicast/enabled", "false")
             session = stack.enter_context(zenoh.open(config))
-            sub = Subscriber(trail, args.mount)
+            sub = Subscriber(trail, args.mount, args.map)
             drain = _subscribe(stack, session, sub, args.map)
         while plt.fignum_exists(fig.number):
             if args.csv:

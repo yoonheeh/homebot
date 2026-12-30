@@ -34,7 +34,7 @@ def grid(seq, stream="a", body=b"\0\1\2\1\1\2", **extra):
 
 class MapTest(unittest.TestCase):
     def setUp(self):
-        self.sub = Subscriber(Trail())
+        self.sub = Subscriber(Trail(), mapping=True)
 
     def test_order_and_restart(self):
         s = self.sub
@@ -68,7 +68,32 @@ class MapTest(unittest.TestCase):
         self.assertEqual(s.grid.t, 0.1)
         self.assertEqual(s.trail.current.t, 0.2)
 
+    def test_capacity_and_sequence(self):
+        s = self.sub
+        s.receive(0, message(1))
+        s.receive(0.1, message(2**64, device_s=0.2))
+        s.receive(0.2, message(2))
+        s.receive_grid(0.3, grid(2**64, device_s=0.2))
+        self.assertIsNone(s.grid)
+        s.receive_grid(0.4, grid(2))
+        self.assertEqual(s.grid.seq, 2)
+        for i in range(1024):
+            s.receive(1, message(1, stream_id=f"{i:032x}"))
+        s.receive(2, message(2, "b"))
+        s.receive(3, message(3))
+        self.assertEqual(s.stream, f"{1023:032x}")
+
+
+class CompatibilityTest(unittest.TestCase):
+    def test_pose_only_inputs(self):
+        s = Subscriber(Trail())
+        s.receive(0, message(1, version=1.0, position_m=[2e9, 0, 0], extra="x" * 20000))
+        self.assertEqual(s.trail.current.x, 2e9)
+
+
+class InvalidTest(unittest.TestCase):
     def test_invalid(self):
+        self.sub = Subscriber(Trail(), mapping=True)
         self.sub.receive(0, message(1))
         for raw in [
             b"x",
@@ -88,7 +113,7 @@ def scene():
     import matplotlib.pyplot as plt
 
     fig, ax = plt.subplots(figsize=(8, 8), layout="constrained")
-    sub = Subscriber(Trail())
+    sub = Subscriber(Trail(), mapping=True)
     for i, (x, y) in enumerate(
         [(-0.25, 0.25), (0.25, 0.25), (0.25, 0.75), (0.25, 0.75)]
     ):
@@ -116,7 +141,7 @@ class DisplayTest(unittest.TestCase):
         import matplotlib.pyplot as plt
 
         fig, ax = plt.subplots()
-        s = Subscriber(Trail())
+        s = Subscriber(Trail(), mapping=True)
         s.receive(0, message(0))
         cells = bytearray(200 * 200)
         for row in range(95, 110):
@@ -173,7 +198,7 @@ class DisplayTest(unittest.TestCase):
 
         fig, ax = plt.subplots()
         for grid_first in [True, False]:
-            s = Subscriber(Trail())
+            s = Subscriber(Trail(), mapping=True)
 
             def show(t):
                 draw(ax, s.trail, t, "Replay", s.grid)
