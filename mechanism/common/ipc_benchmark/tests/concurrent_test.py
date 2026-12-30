@@ -1,4 +1,7 @@
 import copy
+import json
+import os
+import time
 import sys
 import subprocess
 import tempfile
@@ -84,13 +87,23 @@ class Concurrent(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             (root / "wheel").mkdir()
-            (root / "start").write_text("1")
-            result = subprocess.run(
-                run.commands(BINARY, "zmq", 1)[0], cwd=d, capture_output=True
-            )
-            self.assertNotEqual(result.returncode, 0)
+            with subprocess.Popen(run.commands(BINARY, "zmq", 1)[0], cwd=d) as process:
+                ready = [root / "wheel" / name for name in ("ready", "receiver-ready")]
+                while not all(f.exists() for f in ready):
+                    self.assertIsNone(process.poll())
+                    time.sleep(0.01)
+                (root / "start").write_text("1")
+                self.assertNotEqual(process.wait(timeout=15), 0)
+            for path in ready:
+                record = json.loads(path.read_text())
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(record["pid"], 0)
+                socket = Path(record["endpoint"].removeprefix("ipc://"))
+                self.assertFalse(socket.parent.exists())
             self.assertTrue(list(root.glob("wheel/partial-*.json")))
             self.assertFalse((root / "trial.json").exists())
+
+        self.assertFalse(root.exists())
 
     def test_failure(self):
         with tempfile.TemporaryDirectory() as d:
@@ -113,6 +126,10 @@ class Concurrent(unittest.TestCase):
         self.assertEqual(s["late"], [4])
         self.assertEqual(s["reordered"], [0])
         self.assertEqual(s["all"]["missing"], [2, 4])
+        self.assertTrue(s["all"]["loss_alert"])
+        self.assertTrue(s["steady"]["loss_alert"])
+        self.assertFalse(s["cold"]["loss_alert"])
+        self.assertEqual(s["all"]["loss_fraction"], 0.4)
         self.assertEqual(s["all"]["peak"], 3)
         self.assertEqual(s["all"]["end"], 2)
         self.assertEqual(s["all"]["p50_ns"], 20)
