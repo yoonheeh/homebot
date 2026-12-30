@@ -15,8 +15,8 @@ with socket.socket() as guard:
     guard.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     guard.bind(("127.0.0.1", 27391))
     guard.listen()
-    blocked = subprocess.run([sys.argv[1], "--transport", "zenoh_tcp", "--payload", "wheel",
-                              "--hz", "50", "--count", "1"], capture_output=True, timeout=8)
+    blocked = subprocess.run(["timeout", "-k", "2", "8", sys.argv[1], "--transport", "zenoh_tcp", "--payload", "wheel",
+                              "--hz", "50", "--count", "1"], capture_output=True)
     assert blocked.returncode == 1 and not blocked.stdout, blocked
     guard.setblocking(False)
     try:
@@ -29,11 +29,16 @@ with socket.socket() as guard:
 for mode in ["zenoh_uds", "zenoh_tcp", "zenoh_shm"]:
     for args, size in [(("--payload", "wheel"), 41), (("--bytes", "384000"), 384000),
                        (("--bytes", "614400"), 614400)]:
-        run = subprocess.run([sys.argv[1], "--transport", mode, *args, "--hz", "10",
-                              "--count", "3", "--cpu", "process"], timeout=15,
-                             capture_output=True, env=dict(os.environ, IPC_CHECK_BYTES="1"))
-        if mode == "zenoh_shm":
-            subprocess.run([sys.argv[1], "--cleanup-zenoh-shm"], check=True, timeout=8)
+        # GNU timeout signals the entire benchmark process group.
+        try:
+            run = subprocess.run(["timeout", "-k", "2", "15", sys.argv[1],
+                                  "--transport", mode, *args, "--hz", "10",
+                                  "--count", "3", "--cpu", "process"],
+                                 capture_output=True, env=dict(os.environ, IPC_CHECK_BYTES="1"))
+        finally:
+            if mode == "zenoh_shm":
+                subprocess.run([sys.argv[1], "--cleanup-zenoh-shm"], check=True, timeout=8)
+                assert not glob.glob("/dev/shm/*.zenoh")
         assert run.returncode == 0, run.stderr
         row = json.loads(run.stdout)
         assert row["transport"] == mode and row["payload_bytes"] == size
