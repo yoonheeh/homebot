@@ -122,3 +122,11 @@ sh_test(
     data = [":ipc_benchmark"],
     target_compatible_with = ["@platforms//cpu:aarch64", "@platforms//os:linux"],
 )
+
+cc_test(
+    name = "zenoh_timeout_test",
+    srcs = ["tests/zenoh_timeout_test.cpp"],
+    linkstatic = True,
+    target_compatible_with = ["@platforms//cpu:aarch64", "@platforms//os:linux"],
+    deps = [":transport", ":zenoh"],
+)

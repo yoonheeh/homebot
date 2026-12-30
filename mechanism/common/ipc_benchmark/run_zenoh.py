@@ -11,6 +11,12 @@ import sys
 from run_zeromq import BINARY, BOARD, CASES, OPTIONS, remote, timestamp
 
 
+def require_empty_shm():
+    result = remote("find /dev/shm -name '*.zenoh' -print -quit")
+    if result.stdout.strip():
+        raise RuntimeError(f"Zenoh segment remains: {result.stdout.strip()}")
+
+
 def collect(output):
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     digest = hashlib.sha256(pathlib.Path(BINARY).read_bytes()).hexdigest()
@@ -26,7 +32,7 @@ def collect(output):
         subprocess.run(["scp", *OPTIONS, BINARY, BOARD + ":" + binary], check=True)
         if remote("sha256sum " + binary).stdout.split()[0] != digest:
             raise RuntimeError("binary mismatch")
-        remote("test -z \"$(find /dev/shm -name '*.zenoh' -print -quit)\"")
+        require_empty_shm()
         for trial in range(1, 4):
             for mode in ("zenoh_uds", "zenoh_tcp", "zenoh_shm"):
                 for kind, flag, value, hz, count in CASES:
@@ -51,7 +57,7 @@ def collect(output):
                     finally:
                         if mode == "zenoh_shm":
                             remote(binary + " --cleanup-zenoh-shm")
-                            remote("test -z \"$(find /dev/shm -name '*.zenoh' -print -quit)\"")
+                            require_empty_shm()
                         safe_to_remove = True
                     result.check_returncode()
                     stats = json.loads(result.stdout)
