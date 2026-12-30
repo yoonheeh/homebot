@@ -1,4 +1,5 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 cc_library(
     name = "sample",
@@ -29,14 +30,28 @@ cc_test(
     ],
 )
 
+[config_setting(
+    name = name,
+    constraint_values = ["@platforms//os:" + os, "@platforms//cpu:" + cpu],
+) for name, os, cpu in [
+    ("mac_arm64", "macos", "aarch64"),
+    ("mac_x86_64", "macos", "x86_64"),
+    ("linux_arm64", "linux", "aarch64"),
+    ("linux_x86_64", "linux", "x86_64"),
+]]
+
 cc_library(
     name = "peer",
     hdrs = ["peer.h"],
     deps = [
         ":socket_path",
         "@nlohmann_json//:json",
-        "@zenoh_c_arm64//:zenohc",
-    ],
+    ] + select({
+        ":mac_arm64": ["@zenoh_c_mac_arm64//:zenohc"],
+        ":mac_x86_64": ["@zenoh_c_mac_x86_64//:zenohc"],
+        ":linux_arm64": ["@zenoh_c_arm64//:zenohc"],
+        ":linux_x86_64": ["@zenoh_c_linux_x86_64//:zenohc"],
+    }),
 )
 
 [cc_binary(
@@ -52,4 +67,30 @@ cc_binary(
     name = "fixture_publisher",
     srcs = ["fixture_publisher.cpp"],
     deps = [":peer"],
+)
+
+alias(
+    name = "zenoh_wheel",
+    actual = select({
+        "@platforms//os:macos": "@zenoh_wheel_mac//file",
+        ":linux_arm64": "@zenoh_wheel_linux_arm64//file",
+        ":linux_x86_64": "@zenoh_wheel_linux_x86_64//file",
+    }),
+    testonly = True,
+)
+
+sh_test(
+    name = "exchange_test",
+    size = "medium",
+    srcs = ["exchange_test.py"],
+    args = [
+        "$(location :fixture_publisher)",
+        "$(location receive.py)",
+        "$(location :zenoh_wheel)",
+    ],
+    data = [
+        ":fixture_publisher",
+        ":zenoh_wheel",
+        "receive.py",
+    ],
 )
