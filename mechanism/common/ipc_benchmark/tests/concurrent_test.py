@@ -105,6 +105,14 @@ class Concurrent(unittest.TestCase):
         with self.assertRaises(ValueError):
             a.metrics("rgb", send, recv, 70, 384000, "tcp", False)
 
+    def test_negotiation_without_shared_delivery(self):
+        m = a.metrics(
+            "rgb", [1, 2], [[0, 1, 3, False], [1, 2, 4, False]], 10, 384000, "tcp", True
+        )
+        self.assertTrue(m["no_shm_delivery"])
+        self.assertTrue(m["block_shm"])
+        self.assertEqual(m["fallback"], [0, 1])
+
     def test_boundaries(self):
         for offset in [-1, 0, 1]:
             for limit, key in [(2000000, "p99_alert"), (5000000, "max_alert")]:

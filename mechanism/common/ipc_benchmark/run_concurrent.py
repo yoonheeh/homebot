@@ -52,6 +52,29 @@ def network():
     return subprocess.check_output(["bash", "-c", cmd], text=True)
 
 
+def mappings(processes):
+    owned = {}
+    for process in processes:
+        if process.poll() is not None:
+            continue
+        for line in Path(f"/proc/{process.pid}/maps").read_text().splitlines():
+            fields = line.split()
+            if fields[-1].startswith("/dev/shm/") and fields[-1].endswith(".zenoh"):
+                owned[fields[-1]] = int(fields[4])
+    return owned
+
+
+def clean_segments(binary, owned):
+    # The library checks all orphans. Refuse even one unrecognized inode.
+    running = subprocess.check_output(["ps", "-eo", "comm="], text=True).splitlines()
+    if any(name in ("ipc_benchmark", "zenohd") for name in running):
+        raise RuntimeError("other IPC process active")
+    for file in Path("/dev/shm").glob("*.zenoh"):
+        if owned.get(str(file)) != file.stat().st_ino:
+            raise RuntimeError("unverified Zenoh segment")
+    subprocess.run([binary, "--cleanup-zenoh-shm"], check=True)
+
+
 def load():
     return [time.clock_gettime_ns(time.CLOCK_MONOTONIC), list(os.getloadavg())]
 
@@ -61,8 +84,10 @@ def trial(binary, mode, root, seconds, snapshot=False):
     folders = [root / kind for kind, _, _ in CASES]
     processes = []
     samples = []
+    owned = {}
     if (root / "start").exists():
         raise RuntimeError("refusing to reuse trial")
+    (root / "commands.json").write_text(json.dumps(args))
     with ExitStack() as stack:
         try:
             for cmd, folder in zip(args, folders):
@@ -104,7 +129,10 @@ def trial(binary, mode, root, seconds, snapshot=False):
                 if time.clock_gettime_ns(time.CLOCK_MONOTONIC) >= start:
                     samples.append(load())
                     if snapshot and net is None:
+                        if mode in ("tcp", "mixed"):
+                            owned = mappings(processes)
                         net = network()
+                        (root / "during.txt").write_text(net)
                 time.sleep(0.25 if seconds < 5 else 1)
         finally:
             # A live peer owns its own shutdown. Never run global SHM cleanup after failure.
@@ -115,6 +143,15 @@ def trial(binary, mode, root, seconds, snapshot=False):
                     except subprocess.TimeoutExpired:
                         p.terminate()
                         p.wait(timeout=5)
+            (root / "status.json").write_text(
+                json.dumps(
+                    dict(
+                        load=samples,
+                        status=[p.returncode for p in processes],
+                        owned=owned,
+                    )
+                )
+            )
     if any(p.returncode for p in processes):
         raise RuntimeError(
             f"pair exited with failure, inspect {root}: {[(f / 'stderr').read_text() for f in folders]}"
@@ -133,6 +170,7 @@ def trial(binary, mode, root, seconds, snapshot=False):
                 kind=folder.name,
                 command=cmd,
                 sender=p.pid,
+                status=p.returncode,
                 ready=read("ready"),
                 peer=read("receiver-ready"),
                 receive=read("receiver.json"),
@@ -142,7 +180,7 @@ def trial(binary, mode, root, seconds, snapshot=False):
                 stderr=stderr,
             )
         )
-    return dict(mode=mode, streams=streams, load=samples, network=net, start=start)
+    return dict(mode=mode, streams=streams, load=samples, owned=owned, start=start)
 
 
 def main():
@@ -167,17 +205,19 @@ def main():
         meta = dict(
             board=board,
             revision=args.revision,
+            kernel=platform.release(),
+            os=Path("/etc/os-release").read_text().splitlines()[0],
             sha256=args.sha256,
             trial=root.name,
             utc_ns=time.time_ns(),
             smoke=args.smoke,
         )
+        (root / "metadata.json").write_text(json.dumps(meta))
         (root / "before.txt").write_text(network())
         result = trial(str(binary), mode, root, 2 if args.smoke else 300, True)
-        (root / "during.txt").write_text(result.pop("network"))
         # Successful parent exit means waitpid has reaped the receiver.
         if mode in ("tcp", "mixed"):
-            subprocess.run([str(binary), "--cleanup-zenoh-shm"], check=True)
+            clean_segments(str(binary), result["owned"])
         (root / "after.txt").write_text(network())
         meta["segments"] = [p.name for p in Path("/dev/shm").glob("*.zenoh")]
         (root / "trial.json").write_text(

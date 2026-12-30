@@ -104,7 +104,8 @@ def metrics(kind, send, recv, cutoff, size, link, shared):
                 result["reordered"].append(i)
             highest = max(highest, i)
             arrivals[i] = t
-    result["block_shm"] = bool(result["spikes"])
+    result["no_shm_delivery"] = shared and result["first_shm"] is None
+    result["block_shm"] = bool(result["spikes"]) or result["no_shm_delivery"]
     for name, ids in [
         ("all", range(len(send))),
         ("cold", range(min(2, len(send)))),
@@ -132,7 +133,8 @@ def analyze(trial, seconds=300):
         receiver = summary["receiver_pid"]
         pids.update([sender, receiver])
         require(
-            s["kind"] == kind
+            s["status"] == 0
+            and s["kind"] == kind
             and summary["transport"] == transport
             and summary["rate_hz"] == hz
             and summary["payload_bytes"] == size
