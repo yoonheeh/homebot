@@ -140,3 +140,85 @@ on Firefly). With seed zero, the first two standard normal draws from
 `std::mt19937` and `std::normal_distribution<double>` were 0.302805 and
 1.122795 on Mac and reversed on Firefly. To isolate estimator differences,
 replay the same recorded IMU and camera observations on both builds.
+
+## Replay EuRoC MH_01_easy on the Mac
+
+Use the easy Machine Hall recording for the first real-image check. It gives
+OpenVINS a relatively gentle sequence for initialization and tracking. Results
+apply to this recording only. The runner uses no ROS, board or reference poses.
+
+Download the raw ZIP from the [EuRoC dataset](https://projects.asl.ethz.ch/datasets/euroc-mav/).
+The [Machine Hall mirror](https://huggingface.co/datasets/GlowBond/EuRoC_MAV_Dataset/tree/main)
+also contains it at `machine_hall/MH_01_easy/MH_01_easy.zip` inside
+`machine_hall.zip`. The inner ZIP used here has SHA-256
+`5f4ecbc563e7bf04950efab76fc3b14e126d4c91a1dd1134c33124fe18a4bfc6`.
+Keep the recording and output outside Git.
+
+```sh
+mkdir -p "$HOME/Datasets/EuRoC/MH_01_easy"
+unzip -n "$HOME/Downloads/MH_01_easy.zip" -d "$HOME/Datasets/EuRoC/MH_01_easy"
+mav="$HOME/Datasets/EuRoC/MH_01_easy/mav0"
+out=/private/tmp/ov62-results
+USE_BAZEL_VERSION=9.4.0 bazel run -c opt //third_party/open_vins:euroc -- "$mav" "$out"
+uv run --no-project --python 3.12 --with numpy==2.2.6 --with scipy==1.18.1 \
+  python third_party/open_vins/euroc_test.py "$mav" "$out"
+```
+
+Run from the repository root with absolute paths. Bazel supplies the pinned
+`config/euroc_mav/estimator_config.yaml` and both Kalibr files. For direct
+execution, pass that YAML path before the two directories. Each run replaces
+`poses.csv`. The separate Python check writes `aligned.csv`. No ordinary Bazel
+test downloads or reads the recording.
+
+- The two 752 × 480 grayscale cameras share 20 Hz timestamps. The Kalibr
+  camera intrinsics, distortion and camera-to-IMU transforms come from the
+  EuRoC calibration. The 200 Hz IMU supplies angular velocity in rad/s and
+  acceleration in m/s². Use OpenVINS's EuRoC noise and online calibration settings.
+- Pair images by exact integer nanosecond timestamps. Subtract the first
+  camera timestamp before converting times to seconds. Feed IMU readings
+  through the next frame so OpenVINS can interpolate at the exposure.
+  Process images synchronously and let OpenVINS initialize itself.
+- Count a pose only when the initialized estimator's state timestamp equals
+  the current camera timestamp. This measures fresh state output. It does
+  not prove that every frame contributed a visual correction.
+- Score the IMU position and attitude at camera time plus OpenVINS's current
+  camera-to-IMU offset. Within the reference interval, interpolate positions
+  linearly and use quaternion SLERP for attitudes. Fit one least-squares yaw
+  and translation to all matched positions. Apply that yaw to attitudes too.
+  Preserve gravity and metric scale. Report root mean square position distance
+  and shortest rotation angle. This measures whole-trajectory agreement after
+  alignment, including any accumulated drift.
+
+For optional Rerun playback, reuse the simulation plotter.
+
+```sh
+uv run --no-project --python 3.12 --with rerun-sdk==0.47.0 \
+  python third_party/open_vins/plot_simulation.py "$out/aligned.csv"
+uvx --from rerun-sdk==0.47.0 rerun "$out/aligned.rrd"
+```
+
+### Mac results and regression limits
+
+Three optimized runs produced byte-identical `poses.csv` files. The pinned
+configuration uses static initialization. Early movement and the wait for
+acceleration after a quiet interval delayed the first pose until frame 899
+(counting from one). The first 898 pairs have no pose.
+
+| Measurement | All three runs | Required by euroc_test.py |
+| --- | ---: | ---: |
+| Time from first image to first initialized output | 44.90 s | ≤ 45.00 s |
+| Fresh poses from initialization through the end | 2,784 / 2,784 | 100% |
+| Poses within reference times | 2,762 / 2,784 | ≥ 99% |
+| Position RMSE | 0.090954 m | ≤ 0.11 m |
+| Orientation RMSE | 1.241588° | ≤ 1.5° |
+
+Allow two frames of startup variation and roughly 20% above measured errors.
+These are regression limits for this Mac replay. They do not predict startup
+time or accuracy on the robot. The reference ends before the final 22 poses.
+Those poses count toward coverage and are excluded from the error calculation.
+
+The check requires 3,682 pairs, 36,820 IMU readings and 36,382 reference rows.
+Intervals must be within 1 µs of 50 ms for cameras and 5 ms for IMU and
+reference rows. This allows the observed sub-microsecond rounding while
+detecting a skipped sample. The check also compares every camera timestamp
+and cumulative IMU count against the recorded streams.

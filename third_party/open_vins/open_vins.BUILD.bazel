@@ -87,7 +87,7 @@ cc_library(
 )
 
 exports_files(
-    glob(["config/rpng_sim/*.yaml"]) + [
+    glob(["config/rpng_sim/*.yaml", "config/euroc_mav/*.yaml"]) + [
         "ov_data/sim/tum_corridor1_512_16_okvis.txt",
         "ov_data/sim/udel_arl_short.txt",
     ],
