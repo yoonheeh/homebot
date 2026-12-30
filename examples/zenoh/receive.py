@@ -25,8 +25,11 @@ def socket_directory():
     if not re.fullmatch(r"/tmp/z41\.[a-zA-Z0-9]+", root):
         raise ValueError("Set TMPDIR to a fresh private directory under /tmp")
     info = os.lstat(root)
-    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
-            or info.st_mode & 0o077):
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.geteuid()
+        or info.st_mode & 0o077
+    ):
         raise ValueError("TMPDIR must be a private directory owned by this user")
     directory = Path(root) / f"homebot-zenoh-{os.geteuid()}"
     directory.mkdir(mode=0o700)
@@ -38,13 +41,22 @@ def receive(stream):
 
     directory = socket_directory()
     key = f"homebot/examples/fixtures/{stream}"
-    config = zenoh.Config.from_json5(json.dumps({
-        "mode": "peer",
-        "listen": {"endpoints": [f"unixsock-stream/{directory}/sample.sock"]},
-        "scouting": {"multicast": {"enabled": False}, "gossip": {"enabled": False}},
-        "transport": {"link": {"protocols": ["unixsock-stream"]},
-                      "shared_memory": {"enabled": False}},
-    }))
+    config = zenoh.Config.from_json5(
+        json.dumps(
+            {
+                "mode": "peer",
+                "listen": {"endpoints": [f"unixsock-stream/{directory}/sample.sock"]},
+                "scouting": {
+                    "multicast": {"enabled": False},
+                    "gossip": {"enabled": False},
+                },
+                "transport": {
+                    "link": {"protocols": ["unixsock-stream"]},
+                    "shared_memory": {"enabled": False},
+                },
+            }
+        )
+    )
     samples = queue.Queue()
     with zenoh.open(config) as session:
         with session.declare_subscriber(key, samples.put):
