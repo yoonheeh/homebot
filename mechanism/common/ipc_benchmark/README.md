@@ -266,3 +266,134 @@ Keep the same payload, rate, count and board conditions when comparing runs.
 the one-second cutoff and the call to `summarize()`. Do not move timestamps
 into individual transports or include startup in the measured interval.
 The test-only pipe exercises this interface without testing PUB/SUB discovery.
+
+## Run wheel, RGB and depth together on Firefly (#40)
+
+Reserve the entire board for at least 75 minutes. Use the Firefly reservation
+instructions and SSH configuration from the shared resource guide. Check
+the board address, hostname, load, running jobs, available disk space,
+absence of Zenoh processes and segments, and availability of loopback TCP
+ports 27391–27393. Use a new private directory outside the shared checkout.
+No cameras, motor services or serial devices participate.
+
+From a clean checkout, with SSH_CONFIG pointing at the verified Firefly
+configuration, build and transfer the benchmark. Keep the private network
+snapshots local. Repeat the idle checks immediately before and after timing.
+
+```sh
+(
+set -eu
+p=mechanism/common/ipc_benchmark
+USE_BAZEL_VERSION=9.4.0 bazel build --jobs=1 --config=arm64 --nostamp --lockfile_mode=off //$p:all
+b=bazel-bin/$p/ipc_benchmark
+sha=$(shasum -a 256 "$b" | cut -d' ' -f1)
+rev=$(git rev-parse HEAD)
+dir=$(ssh -F "$SSH_CONFIG" homebot-firefly 'mktemp -d /tmp/ipc40.XXXXXXXX')
+printf '%s\n' "$dir" | grep -Eq '^/tmp/ipc40\.[[:alnum:]]{8}$'
+test "${#dir}" -eq 19
+test ! -e ./ipc40-raw
+scp -F "$SSH_CONFIG" "$b" "$p/run_concurrent.py" "homebot-firefly:$dir/"
+ssh -F "$SSH_CONFIG" homebot-firefly "cd $dir && python3 -B run_concurrent.py $rev $sha"
+scp -r -F "$SSH_CONFIG" "homebot-firefly:$dir" ./ipc40-raw
+python3 -B "$p/analyze_concurrent.py" ./ipc40-raw > concurrent.json
+)
+```
+
+Use a separate directory and pass `--smoke` to both Python commands for a
+two-second functional check per configuration. Keep all partial results
+on failure. Confirm all parents and children are gone before inspecting
+leftover sockets or segments. Run `./ipc_benchmark --cleanup-zenoh-shm`
+only on the still-exclusive idle board with no other Zenoh users. It checks
+orphans system-wide. Remove only this run's private files after transfer.
+
+Each of three rounds rotates the order of all ZeroMQ IPC, all Zenoh Unix,
+Zenoh TCP wheels with TCP/shared-memory images, and Zenoh Unix wheels with
+TCP/shared-memory images. Each trial starts six fresh processes. After
+handshakes, one monotonic start time sets three 300-second schedules.
+Wheel JSON uses 41 bytes at 50 Hz, RGB 384000 bytes at 15 Hz and depth
+614400 bytes at 10 Hz, excluding 16-byte headers. The last send is due one
+period before the end. Compare the observed common span, gaps and per-second
+counts with these schedules. All Zenoh socket-only sessions disable SHM.
+
+Each trial.json records the command, endpoint, PIDs, timestamps and CPU.
+The index of each send timestamp is its zero-based ID. Receive rows are
+[ID, echoed send ns, receive ns, SHM backing flag] in arrival order.
+Timestamps use CLOCK_MONOTONIC before publication and after receiving the
+whole frame. The receiver drains for one second after publication ends.
+CPU deltas use CLOCK_PROCESS_CPUTIME_ID over publication and reception,
+including receiver wait for the scheduled start and drain. Serialization
+follows timing. Load samples contain monotonic ns and the board's 1, 5
+and 15 minute load averages, sampled about once per second. During each
+trial the coordinator also collects one network snapshot.
+
+Report every run in full. Startup always means IDs 0 and 1 per stream,
+even if the first shared buffer arrives later. Steady state starts at ID 2.
+Use first valid arrivals through cutoff, nearest-rank latency, mean absolute
+successive latency change in arrival order, and delivered payload bytes
+per second from first send through last valid receipt in each phase.
+Outstanding sends include in-flight and lost frames, with sends first on
+ties. This does not measure internal queue depth.
+
+Flag any loss, wheel p99 at least 2 ms or maximum at least 5 ms, and
+every image delay above 10 ms. Retain cold alerts separately. Report each
+fallback and path transition. Recurring or unexplained image spikes,
+including cold spikes, preclude recommending shared memory. Timing alerts
+are measurement results and never determine native test success.
+
+### Wheel delivery with both image streams active
+
+**All 270,000 scheduled messages arrived.** Each wheel stream stayed under
+the provisional p99 and maximum limits, including camera startup. ZeroMQ
+had the lowest wheel p99 and used the least wheel CPU per send.
+**Withhold a shared-memory recommendation.** The first shared image exceeded
+10 ms in every RGB and depth stream using SHM. Later frames stayed below
+10 ms, but the startup delay recurred and its cause remains unknown.
+
+[Per-trial measurements, comparisons and compressed raw records](results/concurrent/README.md)
+include cold and steady results. P99 values below are medians of three
+full runs. The last column is the largest individual wheel delay across
+those runs. Changes use unrounded values.
+
+| Configuration | Isolated p99 µs | Concurrent p99 µs | Change µs | Worst wheel µs |
+|---|---:|---:|---:|---:|
+| ZeroMQ IPC throughout (zmq) | 690 | 799 | +110 | 2381 |
+| Zenoh Unix throughout (unix) | 1008 | 1060 | +52 | 2519 |
+| Zenoh TCP wheel, TCP/SHM images (tcp) | 1058 | 1156 | +98 | 2504 |
+| Zenoh Unix wheel, TCP/SHM images (mixed) | 1008 | 1047 | +39 | 2477 |
+
+The slowest wheel p99 was 1169 µs. In each of the 12 SHM image streams,
+ID 0 used TCP and every subsequent image used SHM. ID 1 took 27.18–41.65 ms.
+That pattern is consistent with the earlier startup observations. The #39
+summary maxima of 40.8 and 54.0 ms have no frame IDs, so those individual
+peaks remain unexplained. From ID 2 onward the highest RGB and depth
+latencies across all configurations were 4.99 and 6.24 ms. SHM reduced
+median image latency compared with all-Unix Zenoh, while the mixed
+configuration reduced median wheel CPU per send from 898 to 830 µs.
+
+Each trial had six processes and approximately 299.90 seconds between
+the latest first send and earliest final send. All sends fell within
+their scheduled periods. No duplicate, reordered or late deliveries
+appeared. Each stream peaked at one outstanding message and ended at zero.
+Only the expected loopback listeners appeared during TCP trials. Network
+snapshots matched before and after, and no benchmark segments remained.
+
+The exclusive Firefly ran Ubuntu 22.04.5 on aarch64 on 2026-12-30 UTC.
+CPU idle was 84–86% before and 87–90% after the batch, with no swapping
+or I/O wait in either sample. No competing workload was observed.
+The collector and binary were built from revision `8612d03659524d7c41db9eec30fb4be88c211760`.
+The binary SHA-256 was `2bcb71b72aa303147d7443c696815cdfa7308eebde504fb4164e20e4ce1b6d29`.
+All 12 timed attempts completed without retries. An earlier two-second
+smoke check stopped before cleanup because a metadata file appeared after
+the ownership sample. Moving that sample later allowed all four smoke
+checks to complete before timing.
+
+Compare the full trials with the [isolated ZeroMQ](results/zeromq.jsonl)
+and [isolated Zenoh](results/zenoh.jsonl) triplicates. The isolated runs
+lasted ten seconds, so observed maxima had fewer opportunities to grow.
+They lack event traces, steady-state splits and backlog. ZeroMQ also lacks
+load samples. Different dates, board load, trace collection, CPU intervals
+and setup limit attribution of the changes to concurrent traffic alone.
+No claim about physical wheel response follows from synthetic IPC.
+
+To replay the published data from the repository root, run
+`python3 -B mechanism/common/ipc_benchmark/analyze_concurrent.py mechanism/common/ipc_benchmark/results/concurrent`.

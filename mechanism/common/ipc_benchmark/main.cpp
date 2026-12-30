@@ -22,14 +22,15 @@ uint64_t number(std::string_view arg) {
 }
 
 ipc::Settings parse(int argc, char** argv, std::string_view& mode,
-                    ipc::CpuUsage& cpu) {
+                    ipc::CpuUsage& cpu, uint16_t& port) {
   if (argc == 4) return {number(argv[1]), number(argv[2]), number(argv[3])};
   std::map<std::string_view, std::string_view> flags;
   for (int i = 1; i < argc; i += 2) {
     std::string_view key(argv[i]);
     if (i + 1 == argc ||
         (key != "--transport" && key != "--bytes" && key != "--payload" &&
-         key != "--cpu" && key != "--hz" && key != "--count") ||
+         key != "--trace-dir" && key != "--port" && key != "--cpu" &&
+         key != "--hz" && key != "--count") ||
         !flags.emplace(key, argv[i + 1]).second)
       throw std::invalid_argument("unknown, incomplete or repeated option");
   }
@@ -45,6 +46,18 @@ ipc::Settings parse(int argc, char** argv, std::string_view& mode,
     if (flags["--cpu"] != "process")
       throw std::invalid_argument("expected --cpu process");
     settings.cpu = &cpu;
+  }
+  if (flags.count("--trace-dir")) {
+    settings.trace_dir = flags["--trace-dir"];
+    if (settings.trace_dir.empty() || !settings.cpu || mode == "unix_stream")
+      throw std::invalid_argument(
+          "trace requires transport, directory and process CPU");
+  }
+  if (flags.count("--port")) {
+    auto value = number(flags["--port"]);
+    if (value > 65535 || (mode != "zenoh_tcp" && mode != "zenoh_shm"))
+      throw std::invalid_argument("invalid TCP port");
+    port = value;
   }
   settings.wheel = wheel;
   return settings;
@@ -62,7 +75,8 @@ int main(int argc, char** argv) {
 #endif
     std::string_view mode = "unix_stream";
     ipc::CpuUsage cpu;
-    const auto settings = parse(argc, argv, mode, cpu);
+    uint16_t port = 27391;
+    const auto settings = parse(argc, argv, mode, cpu, port);
     std::unique_ptr<ipc::TransportFactory> factory;
     if (mode == "unix_stream")
       factory = ipc::unix_socket();
@@ -70,7 +84,7 @@ int main(int argc, char** argv) {
       factory = ipc::zeromq();
 #ifdef IPC_ZENOH
     else
-      factory = ipc::zenoh(mode);
+      factory = ipc::zenoh(mode, port);
 #else
     else
       throw std::invalid_argument("unsupported transport");
@@ -85,6 +99,7 @@ int main(int argc, char** argv) {
   } catch (const std::exception& e) {
     std::cerr << e.what()
               << "\nusage: ipc_benchmark [--transport MODE] [--cpu process] "
+                 "[--trace-dir DIR] [--port N] "
                  "(--bytes N | --payload wheel) --hz N --count N\n       "
                  "ipc_benchmark BYTES HZ COUNT\n";
     return 1;

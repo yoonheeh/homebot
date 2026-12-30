@@ -31,7 +31,7 @@ struct Session {
   z_view_keyexpr_t key;
 
   Session(const std::string& path, bool shared, bool listen) {
-    const bool tcp = path.empty();
+    const bool tcp = path.rfind("tcp/", 0) == 0;
     Json config;
     config["mode"] = listen ? "peer" : "client";
     config["scouting"]["multicast"]["enabled"] = false;
@@ -45,8 +45,7 @@ struct Session {
                                        {"pool_size", 16777216},
                                        {"message_size_threshold", 4096}};
     auto& link = config[listen ? "listen" : "connect"];
-    link["endpoints"] = {tcp ? "tcp/127.0.0.1:27391"
-                             : "unixsock-stream/" + path};
+    link["endpoints"] = {tcp ? path : "unixsock-stream/" + path};
     link["timeout_ms"] = 0;
     link["exit_on_failure"] = true;
     check(z_view_keyexpr_from_str(&key, "homebot/benchmark/frames"), "key");
@@ -112,6 +111,8 @@ struct Receiver : Subscriber, Session {
   Json link;
   std::vector<uint64_t> fallback;
   bool negotiated = false;
+  bool last_shm = false;
+  bool last_shared() const override { return last_shm; }
   size_t shm = 0, socket = 0, checked = 0;
 
   static void enqueue(z_loaned_sample_t* sample, void* context) noexcept {
@@ -198,6 +199,7 @@ struct Receiver : Subscriber, Session {
         z_bytes_reader_read(&reader, reinterpret_cast<uint8_t*>(data.data()),
                             data.size()) != data.size())
       throw std::runtime_error("invalid Zenoh frame");
+    last_shm = shared;
     if (shared) {
       ++shm;
     } else {
@@ -221,23 +223,28 @@ struct Factory : TransportFactory {
   std::string mode, path;
   Channel listening = Channel::pipe_pair(), matched = Channel::pipe_pair();
 
-  explicit Factory(std::string_view name) : mode(name) {
+  Factory(std::string_view name, uint16_t port) : mode(name) {
     if (mode == "zenoh_uds") {
       auto dir = "/tmp/homebot." + std::to_string(getpid()) + ".XXXXXX";
       if (!mkdtemp(dir.data())) throw std::runtime_error("mkdtemp");
       path = dir + "/bench.sock";
-    } else if (mode != "zenoh_tcp" && mode != "zenoh_shm") {
+    } else if (mode == "zenoh_tcp" || mode == "zenoh_shm") {
+      path = "tcp/127.0.0.1:" + std::to_string(port);
+    } else {
       throw std::invalid_argument("unsupported transport");
     }
   }
 
   ~Factory() override {
-    if (path.empty()) return;
+    if (mode != "zenoh_uds") return;
     unlink(path.c_str());
     unlink((path + ".lock").c_str());
     rmdir(path.substr(0, path.rfind('/')).c_str());
   }
 
+  std::string endpoint() const override {
+    return mode == "zenoh_uds" ? "unixsock-stream/" + path : path;
+  }
   const char* name() const override { return mode.c_str(); }
 
   static void wait(Channel& channel, Deadline until) {
@@ -271,7 +278,7 @@ struct Factory : TransportFactory {
 
 void cleanup_zenoh_shm() { zc_cleanup_orphaned_shm_segments(); }
 
-std::unique_ptr<TransportFactory> zenoh(std::string_view mode) {
-  return std::make_unique<Factory>(mode);
+std::unique_ptr<TransportFactory> zenoh(std::string_view mode, uint16_t port) {
+  return std::make_unique<Factory>(mode, port);
 }
 }  // namespace ipc
