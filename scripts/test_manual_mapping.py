@@ -53,6 +53,7 @@ class ReplayTest(unittest.TestCase):
                 ["-m", "apps/pose_viewer/viewer.py", "scripts/mapping_replay.py"],
             )
             self.assertEqual(commands[1][-4:-2], ["--rerun", "--depth"])
+            self.assertNotIn("--trail", commands[1])
             manual_mapping.main(["desktop", "--floor-m", "-0.4", "--matplotlib"])
             self.assertNotIn("--rerun", run.call_args.args[0][1])
             self.assertEqual(run.call_args.args[0][0][-1], "-0.4")
@@ -69,6 +70,13 @@ class ReplayTest(unittest.TestCase):
                 run.call_args.args[0][1][-4:],
                 ["--rerun", "--depth", "--save-rrd", path],
             )
+
+    def test_trail(self):
+        with patch.object(manual_mapping, "supervise") as run:
+            manual_mapping.main(["desktop", "--floor-m", "0", "--trail"])
+            mapper, viewer = run.call_args.args[0]
+            self.assertNotIn("--trail", mapper)
+            self.assertIn("--trail", viewer)
 
     def test_cleanup(self):
         for interrupt in (False, True):

@@ -82,8 +82,13 @@ def main(argv=None):
     viewer.add_argument(
         "--save-rrd", type=Path, help="Record to a new file without opening Rerun"
     )
+    parser.add_argument(
+        "--trail", action="store_true", help="Show pose history in Rerun"
+    )
     args = parser.parse_args(argv)
-    if args.mode == "firefly" and (args.matplotlib or args.save_rrd):
+    if args.trail and args.matplotlib:
+        parser.error("--trail is for Rerun. Matplotlib already shows pose history.")
+    if args.mode == "firefly" and (args.matplotlib or args.save_rrd or args.trail):
         parser.error("viewer options require desktop or replay mode")
     if args.save_rrd and args.save_rrd.exists():
         parser.error("choose a new recording path")
@@ -120,6 +125,8 @@ def main(argv=None):
     ]
     if not args.matplotlib:
         commands[1].extend(["--rerun", "--depth"])
+        if args.trail:
+            commands[1].append("--trail")
         if args.save_rrd:
             commands[1].extend(["--save-rrd", str(args.save_rrd.absolute())])
     if args.mode == "replay":
