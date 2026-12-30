@@ -53,8 +53,9 @@ Use the full suite for shared code, build configuration or changes whose
 effects are hard to isolate. Follow [Before pushing](README.md#before-pushing) with
 Python 3.9+, Git and Bazel on PATH and a clean, committed checkout.
 [tools/check_push.py](tools/check_push.py) checks formatting, runs native
-tests and builds host-compatible apps. The optional pre-push hook runs
-these checks on every push, including instruction-only changes.
+tests and builds host-compatible apps. When the diff from the common ancestor
+with `origin/main` to `HEAD` contains only `.md` files, the script skips Bazel.
+The optional pre-push hook still runs Git LFS.
 
 # Shared resources
 

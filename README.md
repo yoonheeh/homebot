@@ -2,8 +2,9 @@
 
 ## Before pushing
 
-Commit your changes, then run this from the checkout root with Python 3.9+,
-Git and Bazel on your PATH. Fetch first if your local `origin/main` is stale.
+Commit your changes, then run this from the checkout root with Python 3.9+
+and Git on your PATH. You also need Bazel unless only Markdown files changed.
+Fetch first if your local `origin/main` is stale.
 
 ```sh
 python3 tools/check_push.py
@@ -13,8 +14,12 @@ The command prints the commit it checked and stops at the
 first failure. Commit or stash uncommitted work, including untracked files,
 before running it. If the base is missing, run `git fetch origin main`.
 
-The command checks changed C++ and Python files since the common ancestor
-with `origin/main` without rewriting them. It runs all native Bazel tests
+If the diff from the common ancestor with `origin/main` to `HEAD` contains
+only `.md` files, the command skips Bazel. Deleted paths and both names of
+a renamed file count. The pre-push hook still runs Git LFS.
+
+For all other changes and empty diffs, the command checks changed C++ and
+Python files without rewriting them. It runs all native Bazel tests
 and builds `//apps/...`, including `control` and `run_estimator`. Bazel skips
 targets incompatible with the host. To fix formatting, run
 `bazel run --lockfile_mode=off //tools/format:format -- path/to/file` on

@@ -50,6 +50,47 @@ class CheckPushTest(unittest.TestCase):
         self.assertIn("//...", calls[0])
         self.assertIn("//apps/...", calls[1])
 
+    def test_docs_only(self):
+        (self.root / "nested").mkdir()
+        for name in ("AGENTS.md", "nested/AGENTS.md", "README.md", "nested/CLAUDE.md"):
+            (self.root / name).write_text(name)
+        self.commit()
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Skipping Bazel", result.stdout)
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("mv", "nested/CLAUDE.md", "nested/README.md")
+        self.git("rm", "-q", "README.md")
+        self.commit()
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.log.exists())
+
+    def test_earlier_code_commit(self):
+        (self.root / "old.cpp").write_text("// changed")
+        self.commit()
+        (self.root / "README.md").touch()
+        self.commit()
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("./old.cpp", self.log.read_text())
+
+    def test_non_docs_without_formatting(self):
+        for args in (
+            ("mv", "old.cpp", "notes.md"),
+            ("mv", "notes.md", "BUILD.bazel"),
+            ("rm", "BUILD.bazel"),
+        ):
+            with self.subTest(args=args):
+                self.git(*args)
+                self.commit()
+                self.log.write_text("")
+                result = self.check()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                calls = self.log.read_text().splitlines()
+                self.assertEqual([line.split()[0] for line in calls], ["test", "build"])
+                self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
     def test_changed_sources_and_failures(self):
         self.git("rm", "-q", "old.cpp")
         for path in ("new.py", "sample.h", "stub.pyi", "template.ipp", "README.md"):
