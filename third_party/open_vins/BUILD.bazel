@@ -1,7 +1,41 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 cc_binary(
     name = "smoke_test",
     srcs = ["smoke_test.cpp"],
     deps = ["@open_vins//:ov_msckf"],
+)
+
+SIMULATION_ARGS = [
+    "$(location @open_vins//:config/rpng_sim/estimator_config.yaml)",
+    "$(location @open_vins//:ov_data/sim/tum_corridor1_512_16_okvis.txt)",
+    "$(location @open_vins//:ov_data/sim/udel_arl_short.txt)",
+]
+
+SIMULATION_DATA = [
+    "@open_vins//:config/rpng_sim/estimator_config.yaml",
+    "@open_vins//:config/rpng_sim/kalibr_imu_chain.yaml",
+    "@open_vins//:config/rpng_sim/kalibr_imucam_chain.yaml",
+    "@open_vins//:ov_data/sim/tum_corridor1_512_16_okvis.txt",
+    "@open_vins//:ov_data/sim/udel_arl_short.txt",
+]
+
+cc_binary(
+    name = "simulation",
+    srcs = ["simulation.cpp"],
+    args = SIMULATION_ARGS,
+    data = SIMULATION_DATA,
+    deps = [
+        "@boost.filesystem",
+        "@open_vins//:ov_msckf",
+    ],
+)
+
+sh_test(
+    name = "simulation_test",
+    size = "large",
+    srcs = ["simulation_test.py"],
+    args = ["$(location :simulation)"] + SIMULATION_ARGS,
+    data = [":simulation"] + SIMULATION_DATA,
 )

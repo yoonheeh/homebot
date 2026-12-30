@@ -85,3 +85,10 @@ cc_library(
         "@opencv//:headless",
     ],
 )
+
+exports_files(
+    glob(["config/rpng_sim/*.yaml"]) + [
+        "ov_data/sim/tum_corridor1_512_16_okvis.txt",
+        "ov_data/sim/udel_arl_short.txt",
+    ],
+)
