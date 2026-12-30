@@ -151,9 +151,9 @@ allows only its selected protocol. Unix uses a unique mode-0700 directory
 with `bench.sock`. Both TCP modes use `127.0.0.1:27391`. Only the last mode
 enables shared memory on both ends, with automatic transport optimization,
 a 16 MiB pool and a 4096-byte threshold. The subscriber queues up to 64
-samples and fails on overflow. Publisher reliability, congestion control
-and internal queue sizes use library defaults, which were not independently
-measured. ZeroMQ settings are listed above.
+samples and fails on overflow. The pinned C header defaults to dropping
+messages on congestion. Publisher reliability and internal queue sizes
+use library defaults, which were not independently measured. ZeroMQ settings are listed above.
 
 After subscription matching, the receiver records the live link with
 `z_info_links` and negotiation with `z_transport_is_shm`. It checks
