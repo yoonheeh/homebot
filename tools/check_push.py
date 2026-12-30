@@ -6,17 +6,10 @@ import shlex
 import subprocess
 import sys
 
-SOURCES = (
-    ".py",
-    ".cc",
-    ".cpp",
-    ".cxx",
-    ".h",
-    ".hh",
-    ".hpp",
-    ".hxx",
-    ".inc",
-    ".inl",
+# Match the source extensions accepted by rules_lint's C++ and Python tools.
+SOURCES = tuple(
+    ".py .pyi .py3 .pyw .cpp .c++ .cc .cp .cppm .cxx .h .h++ .hh .hpp .hxx "
+    ".inc .inl .ino .ipp .ixx .re .tcc .tpp .txx".split()
 )
 
 
@@ -57,7 +50,13 @@ def main():
         if not name.endswith(SOURCES):
             continue
         # rules_lint expands paths in a shell before passing them to find.
-        if any(c in name for c in " \t\n*?[") or Path(name).is_symlink():
+        if (
+            not name.isascii()
+            or not name.isprintable()
+            or any(c in name for c in ' *?[:\\"')
+            or not Path(name).is_file()
+            or Path(name).is_symlink()
+        ):
             sys.exit(
                 f"Cannot safely format {name!r}. Use a regular file and simple path."
             )
@@ -66,7 +65,7 @@ def main():
     print(f"Checking {head} against {base}", flush=True)
     if sources:
         bazel("run", "//tools/format:format.check", "--", *sources)
-    bazel("test", "//...", "--build_tests_only")
+    bazel("test", "//...", "--build_tests_only", "--test_output=errors")
     bazel("build", "//apps/...")
     if clean_head() != head:
         sys.exit("HEAD changed while checking. Run python3 tools/check_push.py again.")

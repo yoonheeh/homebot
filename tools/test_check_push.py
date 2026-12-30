@@ -52,7 +52,7 @@ class CheckPushTest(unittest.TestCase):
 
     def test_changed_sources_and_failures(self):
         self.git("rm", "-q", "old.cpp")
-        for path in ("new.py", "sample.h", "README.md"):
+        for path in ("new.py", "sample.h", "stub.pyi", "template.ipp", "README.md"):
             (self.root / path).touch()
         self.commit()
         for count, step in enumerate(("run", "test", "build"), 1):
@@ -62,8 +62,17 @@ class CheckPushTest(unittest.TestCase):
             calls = self.log.read_text().splitlines()
             self.assertEqual(len(calls), count)
             self.assertIn("format.check", calls[0])
-            self.assertEqual(calls[0].split("-- ")[1], "./new.py ./sample.h")
+            self.assertEqual(
+                calls[0].split("-- ")[1],
+                "./new.py ./sample.h ./stub.pyi ./template.ipp",
+            )
             self.log.unlink()
+
+    def test_ambiguous_formatter_path(self):
+        (self.root / "module:bad.py").touch()
+        self.commit()
+        self.assertNotEqual(self.check().returncode, 0)
+        self.assertFalse(self.log.exists())
 
     def test_dirty_or_missing_base(self):
         (self.root / "extra.py").touch()
