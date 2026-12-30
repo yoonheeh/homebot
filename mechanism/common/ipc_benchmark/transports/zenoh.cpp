@@ -52,7 +52,12 @@ struct Session {
     check(z_open(&session, z_move(settings), nullptr), "Zenoh open");
   }
 
-  ~Session() { z_drop(z_move(session)); }
+  ~Session() {
+    z_drop(z_move(session));
+    // The runner exits its receiver with _exit, skipping runtime exit handlers.
+    // Each process owns exactly one session for this CLI invocation.
+    zc_stop_z_runtime();
+  }
 };
 
 struct Sender : Publisher, Session {
@@ -103,6 +108,8 @@ struct Receiver : Subscriber, Session {
   const bool verify = std::getenv("IPC_CHECK_BYTES") != nullptr;
   z_owned_subscriber_t sub;
   Json link;
+  std::vector<uint64_t> fallback;
+  bool negotiated = false;
   size_t shm = 0, socket = 0, checked = 0;
 
   static void enqueue(z_loaned_sample_t* sample, void* context) noexcept {
@@ -125,6 +132,12 @@ struct Receiver : Subscriber, Session {
   }
 
   void inspect() {
+    z_owned_closure_transport_t transports;
+    z_closure_transport(&transports, [](z_loaned_transport_t* item, void* context) {
+      *static_cast<bool*>(context) = z_transport_is_shm(item);
+    }, nullptr, &negotiated);
+    check(z_info_transports(z_loan(session), z_move(transports)), "Zenoh transports");
+    fallback.reserve(500);
     z_owned_closure_link_t callback;
     z_closure_link(&callback, [](z_loaned_link_t* item, void* context) {
       auto& links = *static_cast<Json*>(context);
@@ -143,7 +156,8 @@ struct Receiver : Subscriber, Session {
   ~Receiver() override {
     z_drop(z_move(sub));
     if (link.size() == 1) {
-      link[0].update({{"shm", shm}, {"socket", socket}, {"checked", checked}});
+      link[0].update({{"shm", shm}, {"socket", socket}, {"checked", checked},
+                      {"negotiated_shm", negotiated}, {"socket_ids", fallback}});
       std::fprintf(stderr, "%s\n", link[0].dump().c_str());
     }
   }
@@ -155,13 +169,18 @@ struct Receiver : Subscriber, Session {
     if (overflow) throw std::runtime_error("Zenoh queue overflow");
     auto bytes = z_sample_payload(z_loan(queue.front().value));
     const z_loaned_shm_t* backing = nullptr;
-    if (z_bytes_as_loaned_shm(bytes, &backing) == 0 && backing) ++shm;
-    else ++socket;
+    const bool shared = z_bytes_as_loaned_shm(bytes, &backing) == 0 && backing;
     auto reader = z_bytes_get_reader(bytes);
     if (z_bytes_reader_remaining(&reader) != sizeof header + data.size() ||
         z_bytes_reader_read(&reader, reinterpret_cast<uint8_t*>(&header), sizeof header) != sizeof header ||
         z_bytes_reader_read(&reader, reinterpret_cast<uint8_t*>(data.data()), data.size()) != data.size())
       throw std::runtime_error("invalid Zenoh frame");
+    if (shared) {
+      ++shm;
+    } else {
+      ++socket;
+      if (negotiated) fallback.push_back(header.id);
+    }
     queue.pop_front();
     if (verify) {
       if (data.size() == sizeof wheel_json - 1 ?
