@@ -65,6 +65,15 @@ if __name__ == "__main__":
     config.insert_json5("mode", '"client"')
     config.insert_json5("connect/endpoints", json.dumps([endpoint]))
     config.insert_json5("scouting/multicast/enabled", "false")
-    with zenoh.open(config) as session:
-        time.sleep(2)
+    # Probe subscription matching without sending any grid messages.
+    with (
+        zenoh.open(config) as session,
+        session.declare_publisher("homebot/openvins/grid/v1") as grid,
+        session.declare_publisher("homebot/openvins/depth/v1") as depth,
+    ):
+        deadline = time.monotonic() + 45
+        while not (grid.matching_status.matching and depth.matching_status.matching):
+            if time.monotonic() >= deadline:
+                raise SystemExit("Timed out waiting for the mapper and viewer")
+            time.sleep(0.05)
         replay(session.put, time.sleep)
