@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 initial = set(glob.glob("/dev/shm/*.zenoh"))
+assert not initial, "requires an isolated board with no Zenoh segments"
 # Refuse an occupied loopback address without dialing the existing listener.
 with socket.socket() as guard:
     guard.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -31,6 +32,8 @@ for mode in ["zenoh_uds", "zenoh_tcp", "zenoh_shm"]:
         run = subprocess.run([sys.argv[1], "--transport", mode, *args, "--hz", "10",
                               "--count", "3", "--cpu", "process"], timeout=15,
                              capture_output=True, env=dict(os.environ, IPC_CHECK_BYTES="1"))
+        if mode == "zenoh_shm":
+            subprocess.run([sys.argv[1], "--cleanup-zenoh-shm"], check=True, timeout=8)
         assert run.returncode == 0, run.stderr
         row = json.loads(run.stdout)
         assert row["transport"] == mode and row["payload_bytes"] == size

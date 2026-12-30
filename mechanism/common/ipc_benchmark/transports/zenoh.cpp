@@ -54,8 +54,6 @@ struct Session {
 
   ~Session() {
     z_drop(z_move(session));
-    // The runner exits its receiver with _exit, skipping runtime exit handlers.
-    // Each process owns exactly one session for this CLI invocation.
     zc_stop_z_runtime();
   }
 };
@@ -243,6 +241,10 @@ struct Factory : TransportFactory {
   }
 };
 }  // namespace
+
+void cleanup_zenoh_shm() {
+  zc_cleanup_orphaned_shm_segments();
+}
 
 std::unique_ptr<TransportFactory> zenoh(std::string_view mode) {
   return std::make_unique<Factory>(mode);

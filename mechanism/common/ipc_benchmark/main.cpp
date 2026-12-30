@@ -50,6 +50,13 @@ ipc::Settings parse(int argc, char** argv, std::string_view& mode, ipc::CpuUsage
 
 int main(int argc, char** argv) {
   try {
+#ifdef IPC_ZENOH
+    // The last mapping can outlive session teardown until process exit.
+    if (argc == 2 && std::string_view(argv[1]) == "--cleanup-zenoh-shm") {
+      ipc::cleanup_zenoh_shm();
+      return 0;
+    }
+#endif
     std::string_view mode = "unix_stream";
     ipc::CpuUsage cpu;
     const auto settings = parse(argc, argv, mode, cpu);

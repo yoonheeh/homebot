@@ -25,6 +25,7 @@ def collect(output):
         subprocess.run(["scp", *OPTIONS, BINARY, BOARD + ":" + binary], check=True)
         if remote("sha256sum " + binary).stdout.split()[0] != digest:
             raise RuntimeError("binary mismatch")
+        remote("test -z \"$(find /dev/shm -name '*.zenoh' -print -quit)\"")
         for trial in range(1, 4):
             for mode in ("zenoh_uds", "zenoh_tcp", "zenoh_shm"):
                 for kind, flag, value, hz, count in CASES:
@@ -41,6 +42,9 @@ def collect(output):
                                stderr=result.stderr)
                     print(json.dumps(row), file=output, flush=True)
                     print(row["run"], result.returncode, flush=True)
+                    if mode == "zenoh_shm":
+                        remote(binary + " --cleanup-zenoh-shm")
+                        remote("test -z \"$(find /dev/shm -name '*.zenoh' -print -quit)\"")
                     result.check_returncode()
                     stats = json.loads(result.stdout)
                     path, cpu = map(json.loads, result.stderr.splitlines())
