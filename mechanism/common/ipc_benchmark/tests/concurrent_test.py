@@ -1,5 +1,6 @@
 import copy
 import sys
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -74,6 +75,22 @@ class Concurrent(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as d, self.assertRaises(ValueError):
             a.report(Path(d))
+
+    def test_burst(self):
+        self.assertEqual(a.missed_periods([0, 100000000, 200000000], 0, 10), [])
+        self.assertEqual(a.missed_periods([0, 200000000, 200000001], 0, 10), [1])
+
+    def test_incomplete_trace(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "wheel").mkdir()
+            (root / "start").write_text("1")
+            result = subprocess.run(
+                run.commands(BINARY, "zmq", 1)[0], cwd=d, capture_output=True
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue(list(root.glob("wheel/partial-*.json")))
+            self.assertFalse((root / "trial.json").exists())
 
     def test_failure(self):
         with tempfile.TemporaryDirectory() as d:

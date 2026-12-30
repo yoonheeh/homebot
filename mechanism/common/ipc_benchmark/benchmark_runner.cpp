@@ -10,6 +10,7 @@
 #include <array>
 #include <cerrno>
 #include <cstdio>
+#include <exception>
 #include <fstream>
 #include <stdexcept>
 #include <system_error>
@@ -51,6 +52,22 @@ void save(const Settings& s, const char* file, const nlohmann::json& value) {
   out.close();
 }
 
+// Preserve incomplete evidence on orderly failures without masking the error.
+template <class Events>
+struct PartialTrace {
+  const Settings& settings;
+  const char* file;
+  const Events& events;
+  ~PartialTrace() {
+    if (settings.trace_dir.empty() || !std::uncaught_exceptions()) return;
+    try {
+      save(settings, file, events);
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "partial trace: %s\n", e.what());
+    }
+  }
+};
+
 // The coordinator publishes start by atomic rename after all three handshakes.
 uint64_t await_start(const Settings& s, pid_t sender,
                      TransportFactory& factory) {
@@ -87,6 +104,7 @@ nlohmann::json send_run(const Settings& s, TransportFactory& factory, int done,
 
   Completion completion{};
   std::vector<uint64_t> sends;
+  PartialTrace<decltype(sends)> partial{s, "partial-sends.json", sends};
   if (!s.trace_dir.empty()) sends.reserve(s.count);
   const auto start =
       s.trace_dir.empty() ? 0 : await_start(s, getpid(), factory);
@@ -146,6 +164,7 @@ void receive_run(const Settings& s, TransportFactory& factory, int done,
   receipts.reserve(s.count);
   std::vector<bool> seen(s.count);
   std::vector<std::array<uint64_t, 4>> trace;
+  PartialTrace<decltype(trace)> partial{s, "partial-receipts.json", trace};
   if (!s.trace_dir.empty()) trace.reserve(s.count);
   auto subscriber = factory.subscriber(Clock::now() + s.timeout);
   write_all(replies, "R", 1, Clock::now() + s.timeout);

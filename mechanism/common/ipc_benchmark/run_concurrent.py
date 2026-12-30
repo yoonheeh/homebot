@@ -128,7 +128,7 @@ def trial(binary, mode, root, seconds, snapshot=False):
                     raise RuntimeError(f"trial failed, inspect {root}")
                 if time.clock_gettime_ns(time.CLOCK_MONOTONIC) >= start:
                     samples.append(load())
-                    if snapshot and net is None:
+                    if snapshot and net is None and samples[-1][0] - start >= 500000000:
                         if mode in ("tcp", "mixed"):
                             owned = mappings(processes)
                         net = network()

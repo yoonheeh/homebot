@@ -115,6 +115,14 @@ def metrics(kind, send, recv, cutoff, size, link, shared):
     return result
 
 
+def missed_periods(send, start, hz):
+    return [
+        i
+        for i, t in enumerate(send)
+        if t < start + i * 10**9 // hz or t >= start + (i + 1) * 10**9 // hz
+    ]
+
+
 def analyze(trial, seconds=300):
     mode = trial["mode"]
     streams = trial["streams"]
@@ -193,6 +201,7 @@ def analyze(trial, seconds=300):
             transport=transport,
             first=send[0],
             last=send[-1],
+            outside_period=missed_periods(send, trial["start"], hz),
             largest_gap_ns=max(y - x for x, y in zip(send, send[1:])),
             per_second=dict(
                 collections.Counter((x - trial["start"]) // 1000000000 for x in send)
