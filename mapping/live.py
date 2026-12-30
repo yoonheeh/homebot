@@ -3,6 +3,8 @@
 Run python -m mapping.live --floor-m 0 with numpy and eclipse-zenoh 1.10.2.
 Depth is little-endian float32 optical Z in meters. Each grid starts with
 one JSON line, then uint8 rows from low to high Y (unknown 0, free 1, hit 2).
+A valid unseen stream ID starts a new run. UUIDs cannot identify delayed
+runs that this mapper never saw, including those before mapper startup.
 Mapper restart clears cells and keeps the depth sequence in grid headers.
 Only pair samples received within one second. Restart the mapper after
 256 publisher restarts. Initialization alone does not establish tracking.
@@ -92,10 +94,13 @@ def depth(h, body):
         raise ValueError("unsupported field of view")
     image = np.frombuffer(body, "<f4").reshape(height, width)
     step = math.ceil(math.sqrt(image.size / 2048))
+    sampled = image[::step, ::step]
+    if not np.any((sampled > 0) & (sampled <= 5)):
+        raise ValueError("no usable depth samples")
     return {
         "seq": h["seq"],
         "device_s": np.array([h["device_s"]]),
-        "depth_m": image[None, ::step, ::step],
+        "depth_m": sampled[None],
         "intrinsics": k / step,
         "imu_to_camera": transform,
     }
@@ -116,7 +121,7 @@ def parse(key, raw):
     ):
         raise ValueError("invalid version or stream")
     seq, t = h["seq"], h["device_s"]
-    if type(seq) != int or seq < 0 or not number(t) or t < 0:
+    if type(seq) != int or seq < 0 or not number(t) or not 0 <= t <= 2**53:
         raise ValueError("invalid sequence or timestamp")
     return h["stream_id"], seq, t, pose(h) if key == POSE else depth(h, body)
 

@@ -282,3 +282,14 @@ class LiveTest(unittest.TestCase):
             [h["seq"] for h, _ in (previous, current, following)], [80, 85, 86]
         )
         self.assertTrue(previous[1][0].isdisjoint(current[1][0]))
+
+    def test_invalid_new_run_does_not_retire_current_run(self):
+        m = live.Mapper(0)
+        feed(m, pair(4))
+        self.assertFalse(feed(m, [pair(5, B, pixels=(0,))[1]]))
+        self.assertFalse(
+            feed(m, pair(5, C, pose={"device_s": 10**25}, depth={"device_s": 10**25}))
+        )
+        clean = live.Mapper(0)
+        feed(clean, pair(4))
+        self.assertEqual(feed(m, pair(6, x=2)), feed(clean, pair(6, x=2)))
