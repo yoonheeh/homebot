@@ -2,18 +2,22 @@ load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 load("//scripts:deploy.bzl", "deploy", "deploy_uv")
 load("//scripts:remote_test.bzl", "remote_cc_check", "remote_hardware_check")
 
+exports_files(
+    ["test_vision_pipeline.py"],
+    visibility = ["//deploy:__pkg__"],
+)
+
 filegroup(
     name = "config",
     srcs = ["vision_config.json"],
-    visibility = ["//apps:__subpackages__"],
+    visibility = [
+        "//apps:__subpackages__",
+        "//deploy:__pkg__",
+    ],
 )
 
 cc_library(
     name = "streamer_lib",
-    target_compatible_with = [
-        "@platforms//os:linux",
-        "@platforms//cpu:aarch64",
-    ],
     hdrs = [
         "base_streamer.h",
         "depth_streamer.h",
@@ -25,6 +29,10 @@ cc_library(
     ],
     data = [":config"],
     linkstatic = True,
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+    ],
     visibility = ["//apps:__subpackages__"],
     deps = [
         "//third_party/depthai:depthai-core",

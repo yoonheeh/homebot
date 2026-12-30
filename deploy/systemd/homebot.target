@@ -1,0 +1,6 @@
+[Unit]
+Description=Homebot unattended applications
+Wants=homebot-camera.service
+
+[Install]
+WantedBy=multi-user.target

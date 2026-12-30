@@ -24,3 +24,12 @@ cc_library(
     strip_include_prefix = "include",
     deps = [":depthai_so"],
 )
+
+filegroup(
+    name = "runtime",
+    srcs = [
+        "lib/libdepthai-core.so",
+        "lib/libdynamic_calibration.so",
+    ],
+    visibility = ["//deploy:__pkg__"],
+)

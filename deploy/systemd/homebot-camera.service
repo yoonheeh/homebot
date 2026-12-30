@@ -1,0 +1,33 @@
+[Unit]
+Description=Homebot OAK-D RGB and stereo disparity
+PartOf=homebot.target
+StartLimitIntervalSec=120
+StartLimitBurst=4
+
+[Service]
+Type=notify
+RuntimeDirectory=homebot-camera
+WorkingDirectory=/run/homebot-camera
+Environment=HOME=/run/homebot-camera
+Environment=DEPTHAI_TELEMETRY=0
+Environment=DEPTHAI_CRASHDUMP=0
+ExecStartPre=/usr/bin/ln -sf /opt/homebot/current/apps/oakd/vision_config.json /run/homebot-camera/vision_config.json
+ExecStart=/opt/homebot/current/apps/oakd/oakd_streamer
+Environment=LD_LIBRARY_PATH=/opt/homebot/current/apps/oakd
+TimeoutStartSec=30
+TimeoutStopSec=5
+WatchdogSec=10
+Restart=on-failure
+RestartSec=3
+DynamicUser=yes
+# DynamicUser isolates /tmp. Existing subscribers use the host's IPC paths.
+BindPaths=/tmp:/tmp
+ExecStopPost=/usr/bin/rm -f /tmp/oakd_rgb_stream.ipc /tmp/oakd_depth_stream.ipc
+Group=video
+UMask=0007
+DevicePolicy=closed
+DeviceAllow=char-usb_device rw
+ProtectSystem=strict
+ReadWritePaths=/tmp
+ProtectHome=yes
+NoNewPrivileges=yes

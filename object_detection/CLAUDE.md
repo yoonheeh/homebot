@@ -31,6 +31,6 @@ engine.release()
 
 ## Relationship to other parts
 
-- Imported by `scripts/test_inference.py`, `scripts/stream-yolo.py`, and `scripts/evaluate_model.py`.
+- Imported by `scripts/test_inference.py` and `scripts/evaluate_model.py`.
 - Depends on `rknn_toolkit_lite2` (installed from the committed wheel at repo root) plus `numpy` and `opencv-python`.
 - Evaluation numbers are recorded in `NOTES.md`.

@@ -1,0 +1,24 @@
+name: Homebot service checks
+on:
+  pull_request:
+    paths:
+      - 'apps/manual_control/**'
+      - 'mechanism/perception/stream/**'
+      - 'deploy/**'
+      - '.github/workflows/camera-health.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -B -m unittest discover -s deploy
+      - name: Check all units with a placeholder ARM executable path
+        run: |
+          cp -R deploy/systemd "$RUNNER_TEMP/units"
+          cd "$RUNNER_TEMP/units"
+          sed -i 's|/opt/homebot/current/apps/oakd/oakd_streamer|/usr/bin/true|' homebot-camera.service
+          systemd-analyze verify ./homebot.target ./homebot-*.service

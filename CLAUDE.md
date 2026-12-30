@@ -42,7 +42,7 @@ uv run python scripts/test_inference.py
 - Compute: Firefly ITX-3588J (Ubuntu 22.04, RK3588 SoC with 3x NPU cores).
 - Chassis: 4WD TT-motor chassis with quadrature encoders and TB6612FNG motor drivers.
 - Microcontroller: Raspberry Pi Pico (RP2040) running `pico_firmware`.
-- Camera: ESP32-CAM WiFi video stream (`192.168.4.1:81/stream`).
+- Camera: OAK-D Lite over USB (DepthAI RGB and stereo disparity).
 
 ## Communication
 

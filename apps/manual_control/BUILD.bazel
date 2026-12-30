@@ -36,7 +36,6 @@ cc_binary(
 
 cc_binary(
     name = "oakd_streamer",
-    visibility = ["//mechanism/perception/stream:__pkg__"],
     srcs = ["run_oakd_streamer.cpp"],
     copts = [
         "-std=c++17",
@@ -47,6 +46,10 @@ cc_binary(
         "-lpthread",
         "-ldl",
         "-lm",
+    ],
+    visibility = [
+        "//deploy:__pkg__",
+        "//mechanism/perception/stream:__pkg__",
     ],
     deps = [
         "//mechanism/perception/stream:streamer_lib",

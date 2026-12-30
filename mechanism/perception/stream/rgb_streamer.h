@@ -49,7 +49,9 @@ class RgbStreamer : public BaseStreamer {
         // Dump it straight into ZeroMQ
         zmq::message_t message(raw_data.size());
         std::memcpy(message.data(), raw_data.data(), raw_data.size());
-        publisher_.send(message, zmq::send_flags::none);
+        if (publisher_.send(message, zmq::send_flags::none).value_or(0) > 0) {
+          ++frames_;
+        }
       }
     };
   }
