@@ -101,6 +101,8 @@ exit "${LFS_EXIT:-0}"''',
             self.env["LFS_EXIT"] = str(code)
             result = self.call(self.hook, "target", self.remote, data=data, ok=not code)
             self.assertEqual(result.returncode, code)
+            if code:
+                self.assertIn(b"git lfs logs last", result.stderr)
             self.assertEqual(
                 self.log.read_bytes(),
                 b"test\nbuild\npre-push\0target\0" + bytes(self.remote) + b"\0" + data,
@@ -126,6 +128,14 @@ exit "${LFS_EXIT:-0}"''',
         (self.repo / "tools/check_push.py").write_text("exit(0)")
         self.git("push", "target", "HEAD:refs/heads/dirty", ok=False)
         self.assertEqual(self.git("ls-remote", "target"), "")
+
+    def test_symlinked_hooks_directory(self):
+        directory = self.hook.parent
+        shared = self.root / "shared"
+        directory.rename(shared)
+        directory.symlink_to(shared, target_is_directory=True)
+        self.manage("install", ok=False)
+        self.assertEqual(self.hook.read_bytes(), self.original[0])
 
     def test_custom_hooks_path(self):
         self.git("config", "core.hooksPath", str(self.hook.parent))

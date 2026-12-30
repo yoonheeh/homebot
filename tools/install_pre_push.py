@@ -33,7 +33,7 @@ def main():
     hook = Path(os.fsdecode(path.rstrip(b"\n")))
     saved = hook.with_name("pre-push.homebot-lfs")
     script = Path(__file__).with_name("pre-push").read_bytes()
-    if hook.is_symlink() or saved.is_symlink():
+    if hook.parent.is_symlink() or hook.is_symlink() or saved.is_symlink():
         sys.exit("Refusing to change a symlink in the hooks directory.")
     if not hook.is_file() or not os.access(hook, os.X_OK):
         sys.exit(

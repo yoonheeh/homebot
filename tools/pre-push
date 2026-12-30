@@ -48,7 +48,13 @@ def main():
         if subprocess.check_output(["git", "rev-parse", "HEAD"]).strip() != head:
             sys.exit("HEAD changed during checks. Retry git push.")
 
-    return subprocess.run([original, *sys.argv[1:]], input=refs).returncode
+    result = subprocess.run([original, *sys.argv[1:]], input=refs)
+    if result.returncode:
+        print(
+            "Git LFS failed. Check git lfs logs last, fix the error and retry git push.",
+            file=sys.stderr,
+        )
+    return result.returncode
 
 
 if __name__ == "__main__":
