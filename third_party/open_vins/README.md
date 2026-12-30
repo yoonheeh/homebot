@@ -446,3 +446,59 @@ poses separately. Require lower position and angular RMS errors beyond
 reference uncertainty without losing tracking. Set uncertainty limits from
 repeat reference measurements before fitting. A stationary run alone
 cannot establish that the correction improves odometry.
+
+### Check camera elevation and turn direction before driving
+
+The camera looks along optical +Z, with +X right and +Y down. On this
+mount optical forward should point horizontally along robot +X. A resting
+accelerometer measures specific force pointing up. Rotate its mean once
+with the IMU-to-camera matrix in the recording. The elevation is the angle
+of that vector above the camera XY plane. Camera roll cannot change it.
+
+`oak_axes.py` also computes up from the first pose. OpenVINS writes a
+global-to-IMU JPL quaternion. SciPy reads the same XYZW values as an
+IMU-to-global Hamilton rotation, so apply its inverse to global +Z.
+Agreement between the two elevations checks conventions only. OpenVINS
+uses the same accelerometer at startup.
+
+1. Before collecting data, obtain board permission and a reservation. Keep
+   motors disabled. Verify device identity, firmware and mounting. Measure
+   each optical axis relative to horizontal with a level target. Set the
+   degree tolerance from repeated independent measurements before fitting.
+2. Verify native axes with the six orientations above. If comparing RAW
+   and UNCALIBRATED reports, pair samples by device time and check the
+   reported alignment against the [DepthAI IMU conventions](https://docs.luxonis.com/software-v3/depthai/depthai-components/nodes/imu).
+   Use RAW for replay. Resolve discrepancies with measured camera-IMU
+   rotations and time offsets from the grid procedure. A level view alone
+   cannot determine the full rotation.
+3. Record a separate bench sequence. Start at rest until poses appear,
+   then turn the fixture by hand about two nonparallel axes, one at a
+   time. Pause at each endpoint. Independently measure the camera turns
+   against the fixed target. Replay the recording and use the matching
+   binary stream and pose CSV together. For a corrected replay supply the
+   corrected binary too.
+4. Run the check for each camera and each turn. Use device seconds for
+   the end of the initial rest and copy exact turn endpoint times from
+   the CSV. Omit `--turn` for elevation alone. The last three values are
+   a **rotation vector** in the starting camera axes, in degrees. Its
+   direction is the right-hand axis and its length is the angle. Use the
+   camera motion, inverting target motion as needed. For an upright
+   camera a left turn is about −Y and pitching up is about +X.
+
+Example with synthetic times, a 35° left turn and a 1° tolerance:
+
+```sh
+uv run --no-project --with numpy --with scipy python -B oak_axes.py bench.bin bench.csv \
+  --camera B --still-end 8 --elevation 0 --tolerance 1 --turn 10 12 0 -35 0
+```
+
+The command subtracts the initial gyro mean and integrates angular rates.
+It checks the resulting rotation and the relative pose rotation against
+the same measured turn. Use turns clearly separated from 0° and 180°.
+An out-of-tolerance result exits nonzero. Stop and resolve failures before
+driving. Passing does not establish translation accuracy or visual tracking.
+Check the visual update flag and retain the independent translation,
+90° turn and return checks.
+
+See the [offline regression results](oak_axes_evidence.md) for the measured
+elevation discrepancy and synthetic fixtures.

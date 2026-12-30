@@ -1,10 +1,10 @@
 """Record and replay the oak_live stream, or analyze stationary BMI270 data."""
 
 import argparse
-from collections import deque
 import json
-from pathlib import Path
 import sys
+from collections import deque
+from pathlib import Path
 
 import numpy as np
 
@@ -13,6 +13,11 @@ PAIR = 2 * 640 * 400
 
 def stationary(path):
     samples = np.loadtxt(path, delimiter=",", ndmin=2)
+    check_stationary(samples, path)
+    return samples
+
+
+def check_stationary(samples, path):
     if samples.shape[1] != 7 or len(samples) < 400 or not np.isfinite(samples).all():
         raise ValueError(f"{path}: expected >=400 finite t,gx,gy,gz,ax,ay,az rows")
     dt = np.diff(samples[:, 0])
@@ -23,7 +28,6 @@ def stationary(path):
         or np.max(samples[:, 4:].std(axis=0)) > 0.2
     ):
         raise ValueError(f"{path}: excessive motion")
-    return samples
 
 
 def fit(faces, gravity):
@@ -36,11 +40,11 @@ def fit(faces, gravity):
         or not np.allclose(raw / gravity, np.vstack((np.eye(3), -np.eye(3))), atol=0.15)
     ):
         raise ValueError("Expected stationary +X -X +Y -Y +Z -Z in sensor axes")
-    return dict(
-        gyro_bias=means[:, :3].mean(axis=0).tolist(),
-        accel_bias=np.diag((plus + minus) / 2).tolist(),
-        accel_scale=(2 * gravity / np.diag(plus - minus)).tolist(),
-    )
+    return {
+        "gyro_bias": means[:, :3].mean(axis=0).tolist(),
+        "accel_bias": np.diag((plus + minus) / 2).tolist(),
+        "accel_scale": (2 * gravity / np.diag(plus - minus)).tolist(),
+    }
 
 
 def allan(samples):
