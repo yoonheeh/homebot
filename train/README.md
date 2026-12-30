@@ -2,7 +2,7 @@
 
 ## Data Collection
 According to [lerobot training guide](https://huggingface.co/docs/lerobot/il_robots), it is recommended to collect at least 50 epsidoes of the same action. 
-Data collection requires running two background processes:
+Run the camera stream in the background and keep manual control in an interactive terminal.
 Note: make sure you are on the same local network
 1. Camera streaming
 ```
@@ -16,11 +16,13 @@ bazel run --config=arm64 //vision/stream:deploy_stream
 2. Robot controlling
 ```
 # deploy with bazel
-bazel run --config=arm64 //pico_interface:deploy_control
+bazel run --config=arm64 //apps/manual_control:deploy_control
 
 # run the binary
 ./$BIN_DIR/control
 ```
+Use matching Pico firmware. At the disarmed prompt type **!** then **Enter** and wait for **ARMED** before driving. After command loss, rearm explicitly. See [command feedback and diagnostics](../pico_firmware/README.md#reading-the-logs).
+
 3. (optional) Visualize camera stream
 ```
 # deploy streaming server with bazel

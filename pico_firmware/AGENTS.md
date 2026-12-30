@@ -7,9 +7,9 @@ Embedded C/C++ firmware for the Raspberry Pi Pico (RP2040). It runs the low-leve
 - `main.cpp` — the real-time firmware loop.
   - Initializes 4x PIO-based quadrature encoder readers on `pio0` state machines 0–3.
   - Sets up PWM motor control on GP12/GP13 (shared slice 6) and direction pins on GP10/GP11 (left) and GP14/GP15 (right).
-  - Initializes I2C0 for the MPU-6050 IMU on GP16/GP17 and performs an I2C bus scan on startup.
+  - Initializes I2C0 for the MPU-6050 IMU on GP16/GP17 and probes the two IMU addresses on startup.
   - Receives `VelocityTarget` commands from the host via COBS-decoded USB serial.
-  - Builds and transmits `EncoderIMUTelemetry` packets at a strict 50Hz loop rate.
+  - Builds and transmits `EncoderIMUTelemetry` packets at a target of 50 Hz and `CommandDiagnostics` at about 1 Hz.
   - Maps open-loop rad/s commands to PWM duty cycles.
 - `quadrature_encoder.pio` — RP2040 PIO program for 4× quadrature decoding.
 - `CMakeLists.txt` — standalone firmware CMake project.
@@ -58,11 +58,10 @@ See `README.md` for the full wiring schematic, power/ground guidance, and motor-
 ## Communication protocol
 
 - USB serial at 115200 baud.
-- Host → Pico: `VelocityTarget` (left/right rad/s, CRC16-CCITT), COBS-encoded.
-- Pico → Host: `EncoderIMUTelemetry` (timestamp, 4 encoder counts, accel/gyro, CRC16-CCITT), COBS-encoded.
+- Host → Pico sends 35-byte `VelocityTarget` packets with boot ID, echoed Pico time, session, sequence, operation and wheel velocities.
+- Pico → host sends 84-byte `EncoderIMUTelemetry` packets at a target of 50 Hz with sensors, acknowledgments and motor state. Only these refresh the host feedback deadline.
+- Pico → host also sends 42-byte `CommandDiagnostics` packets at about 1 Hz with boot ID, error counts, timing statistics and watchdog reset status.
 
-The structs and encode/decode helpers are mirrored in `pico_interface/include/pico_interface/TelemetryDefs.hpp`.
+The decoded lengths include the CRC. Both programs share `mechanism/common/pico_protocol.h` at the repository root. See `pico_firmware/README.md` for field offsets and bench verification. Run `bazel test //pico_firmware:command_test` from the repository root.
 
-## Loop timing
-
-The firmware enforces a 50Hz control/telemetry loop (20ms). Encoder and IMU readings are packed, CRC-checked, COBS-encoded, and sent each iteration. Motors are updated with open-loop PWM derived from the most recent host velocity target.
+Real control needs a terminal and explicit arming with ! followed by Enter. A timer interrupt checks the provisional 100 ms deadline independently of sensor and USB calls. Timeout clears motor outputs and requires rearming. A separate 500 ms watchdog resets stalled firmware. Never automate arming on startup.

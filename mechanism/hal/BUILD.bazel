@@ -2,7 +2,7 @@ load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
 
 cc_library(
     name = "hardware_impl_lib",
-    hdrs = ["hardware_impl.h"],
+    hdrs = ["hardware_impl.h", "serial_motor_driver.h"],
     visibility = ["//visibility:public"],
     deps = [
         "//mechanism/common:telemetry_defs",

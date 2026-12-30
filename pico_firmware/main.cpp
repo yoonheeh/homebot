@@ -1,35 +1,17 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "command_state.h"
 #include "hardware/i2c.h"
+#include "hardware/irq.h"
 #include "hardware/pio.h"
 #include "hardware/pwm.h"
+#include "hardware/sync.h"
 #include "hardware/timer.h"
+#include "hardware/watchdog.h"
+#include "pico/rand.h"
 #include "pico/stdlib.h"
 #include "quadrature_encoder.pio.h"
-
-// 1. Target Velocity Struct (from Host to Pico)
-struct __attribute__((packed)) VelocityTarget {
-  float left_rad_sec;
-  float right_rad_sec;
-  uint16_t crc16;
-};
-
-// 2. Telemetry Packet Struct (from Pico to Host)
-struct __attribute__((packed)) EncoderIMUTelemetry {
-  uint32_t timestamp_us;  // Hardware microsecond timestamp since boot
-  int32_t count_fl;
-  int32_t count_rl;
-  int32_t count_fr;
-  int32_t count_rr;
-  float accel_x;
-  float accel_y;
-  float accel_z;
-  float gyro_x;
-  float gyro_y;
-  float gyro_z;
-  uint16_t crc16;
-};
 
 // Safety configuration for desktop testing.
 const bool DESK_TEST_MODE = false;
@@ -66,75 +48,52 @@ const uint PIN_SDA = 16;     // I2C0 SDA: GP16 (Pico Pin 21)
 const uint PIN_SCL = 17;     // I2C0 SCL: GP17 (Pico Pin 22)
 const uint MPU_ADDR = 0x68;  // Default MPU-6050 I2C Address
 
-// 3. CRC16 Validator
-uint16_t calculate_crc16(const uint8_t *data, size_t length) {
-  uint16_t crc = 0xFFFF;
-  for (size_t i = 0; i < length; ++i) {
-    crc ^= data[i] << 8;
-    for (uint8_t j = 0; j < 8; ++j) {
-      if (crc & 0x8000)
-        crc = (crc << 1) ^ 0x1021;
-      else
-        crc <<= 1;
-    }
-  }
-  return crc;
+static CommandState commands;
+static constexpr uint32_t directions = (1u << PIN_DIR_L1) | (1u << PIN_DIR_L2) |
+                                       (1u << PIN_DIR_R1) | (1u << PIN_DIR_R2);
+
+static void stop_outputs() {
+  pwm_set_both_levels(pwm_gpio_to_slice_num(PIN_PWM_LEFT), 0, 0);
+  gpio_clr_mask(directions);
 }
 
-// 4. COBS Encoding Algorithm (removes all 0x00 bytes and appends 0x00
-// delimiter)
-size_t cobs_encode(const uint8_t *ptr, size_t length, uint8_t *dst) {
-  size_t read_index = 0, write_index = 1, code_index = 0;
-  uint8_t code = 1;
-
-  while (read_index < length) {
-    if (ptr[read_index] == 0) {
-      dst[code_index] = code;
-      code = 1;
-      code_index = write_index++;
-      read_index++;
-    } else {
-      dst[write_index++] = ptr[read_index++];
-      code++;
-      if (code == 0xFF) {
-        dst[code_index] = code;
-        code = 1;
-        code_index = write_index++;
-      }
-    }
-  }
-  dst[code_index] = code;
-  dst[write_index++] = 0x00;  // Frame delimiter
-  return write_index;
+static void check_deadline(uint alarm) {
+  if (commands.expire(time_us_64())) stop_outputs();
+  if (hardware_alarm_set_target(alarm, make_timeout_time_us(1000)))
+    hardware_alarm_force_irq(alarm);
 }
 
-// 5. COBS Decoding Algorithm
-size_t cobs_decode(const uint8_t *ptr, size_t length, uint8_t *dst) {
-  size_t read_index = 0, write_index = 0, code = 0, i = 0;
-  while (read_index < length) {
-    code = ptr[read_index];
-    if (read_index + code > length && code != 1) return 0;  // Malformed
-    read_index++;
-    for (i = 1; i < code; i++) {
-      dst[write_index++] = ptr[read_index++];
-    }
-    if (code != 0xFF && read_index != length) {
-      dst[write_index++] = 0;
-    }
+static void apply_target() {
+  // Only main changes target. The interrupt can disarm while we calculate PWM.
+  const auto target = commands.target;
+  auto duty = [](float speed) {
+    float magnitude = fabsf(speed);
+    if (magnitude <= 0.01f) return 0;
+    float scaled = magnitude * (255.0f / 15.0f);
+    int limit = DESK_TEST_MODE ? 65 : 255;
+    return scaled >= limit ? limit : static_cast<int>(scaled);
+  };
+  int left = duty(target.left_rad_sec), right = duty(target.right_rad_sec);
+  uint32_t pins = 0;
+  if (left) pins |= 1u << (target.left_rad_sec > 0 ? PIN_DIR_L1 : PIN_DIR_L2);
+  if (right) pins |= 1u << (target.right_rad_sec > 0 ? PIN_DIR_R1 : PIN_DIR_R2);
+
+  uint32_t flags = save_and_disable_interrupts();
+  commands.expire(time_us_64());
+  if (commands.health.armed) {
+    gpio_put_masked(directions, pins);
+    pwm_set_both_levels(pwm_gpio_to_slice_num(PIN_PWM_LEFT), left, right);
+    commands.health.applied = target.seq;
+  } else {
+    stop_outputs();
   }
-  return write_index;
+  restore_interrupts(flags);
 }
 
-// 6. Transmit raw telemetry packet over stdio
-void send_telemetry(const EncoderIMUTelemetry &telemetry) {
-  uint8_t raw_buffer[sizeof(EncoderIMUTelemetry)];
-  memcpy(raw_buffer, &telemetry, sizeof(EncoderIMUTelemetry));
-
-  // Allocate space for COBS encoded buffer (+ 2 bytes overhead/delimiter)
-  uint8_t encoded_buffer[sizeof(EncoderIMUTelemetry) + 2];
-  size_t encoded_len =
-      cobs_encode(raw_buffer, sizeof(EncoderIMUTelemetry), encoded_buffer);
-
+template <class Packet>
+void send_telemetry(Packet& telemetry) {
+  uint8_t encoded_buffer[sizeof(Packet) + 2];
+  size_t encoded_len = encode_packet(telemetry, encoded_buffer);
   // Send raw bytes using non-converting SDK output
   for (size_t i = 0; i < encoded_len; ++i) {
     putchar_raw(encoded_buffer[i]);
@@ -142,7 +101,15 @@ void send_telemetry(const EncoderIMUTelemetry &telemetry) {
 }
 
 int main() {
+  constexpr uint32_t outputs =
+      directions | (1u << PIN_PWM_LEFT) | (1u << PIN_PWM_RIGHT);
+  gpio_init_mask(outputs);
+  gpio_set_dir_out_masked(outputs);
+  stop_outputs();
   stdio_init_all();
+  commands.health.boot_id = get_rand_64();
+  commands.diagnostics.boot_id = commands.health.boot_id;
+  commands.diagnostics.watchdog_reset = watchdog_caused_reboot();
 
   // Initialize PIO and load the quadrature encoder program on pio0
   PIO pio = pio0;
@@ -164,19 +131,12 @@ int main() {
   pwm_set_clkdiv(slice_num, 64.0f);  // 7.63 kHz switching frequency
   pwm_set_enabled(slice_num, true);
 
-  // Resolve channels dynamically
-  uint chan_left = pwm_gpio_to_channel(PIN_PWM_LEFT);
-  uint chan_right = pwm_gpio_to_channel(PIN_PWM_RIGHT);
+  uint alarm = hardware_alarm_claim_unused(true);
+  hardware_alarm_set_callback(alarm, check_deadline);
+  irq_set_priority(TIMER_IRQ_0 + alarm, PICO_HIGHEST_IRQ_PRIORITY);
+  hardware_alarm_force_irq(alarm);
 
-  // Initialize Direction GPIO pins as outputs
-  gpio_init(PIN_DIR_L1);
-  gpio_set_dir(PIN_DIR_L1, GPIO_OUT);
-  gpio_init(PIN_DIR_L2);
-  gpio_set_dir(PIN_DIR_L2, GPIO_OUT);
-  gpio_init(PIN_DIR_R1);
-  gpio_set_dir(PIN_DIR_R1, GPIO_OUT);
-  gpio_init(PIN_DIR_R2);
-  gpio_set_dir(PIN_DIR_R2, GPIO_OUT);
+  watchdog_enable(500, false);
 
   // Initialize I2C0 for MPU-6050 IMU on GP16 (SDA) / GP17 (SCL)
   i2c_init(i2c0, 400 * 1000);  // 400 kHz Fast Mode
@@ -184,18 +144,6 @@ int main() {
   gpio_set_function(PIN_SCL, GPIO_FUNC_I2C);
   gpio_pull_up(PIN_SDA);
   gpio_pull_up(PIN_SCL);
-
-  // Quick I2C Bus Scan to find any connected device on startup
-  printf("\n=== I2C BUS SCAN ===\n");
-  for (int addr = 1; addr < 127; ++addr) {
-    uint8_t rx_val;
-    // Perform a 1-byte read test
-    int res = i2c_read_blocking(i2c0, addr, &rx_val, 1, false);
-    if (res >= 0) {
-      printf("I2C Device Found at Address: 0x%02X\n", addr);
-    }
-  }
-  printf("====================\n\n");
 
   // Graceful IMU connection scan
   bool imu_present = false;
@@ -211,44 +159,30 @@ int main() {
     active_imu_addr = 0x69;
   }
 
-  // Default target speeds set to 0.0 rad/s
-  VelocityTarget target = {0.0f, 0.0f, 0};
-
-  // Serial receive buffers
-  uint8_t rx_buffer[32];
-  uint rx_index = 0;
-
+  uint64_t next_diagnostics_us = 0;
+  PacketReader<VelocityTarget> reader;
+  VelocityTarget incoming{};
   while (true) {
     uint64_t start_time = time_us_64();
-
-    // A. Read USB Serial byte-by-byte (Non-blocking)
-    int c;
-    while ((c = getchar_timeout_us(0)) != PICO_ERROR_TIMEOUT) {
-      if (c == 0x00) {
-        // We hit the COBS delimiter! Process the frame.
-        uint8_t decoded[sizeof(VelocityTarget)];
-        size_t decoded_len = cobs_decode(rx_buffer, rx_index, decoded);
-
-        if (decoded_len == sizeof(VelocityTarget)) {
-          VelocityTarget incoming = *(VelocityTarget *)decoded;
-
-          // Validate CRC before trusting the math
-          uint16_t check_crc =
-              calculate_crc16((uint8_t *)&incoming, sizeof(float) * 2);
-          if (check_crc == incoming.crc16) {
-            target = incoming;
-          }
-        }
-        rx_index = 0;  // Reset buffer for the next frame
+    for (int i = 0; i < 256; ++i) {
+      int c = getchar_timeout_us(0);
+      if (c < 0) break;
+      auto result = reader.feed(c, incoming);
+      if (result == FrameResult::Pending) continue;
+      uint32_t flags = save_and_disable_interrupts();
+      uint64_t now = time_us_64();
+      if (commands.expire(now)) stop_outputs();
+      if (result == FrameResult::Valid) {
+        commands.receive(incoming, now);
+        if (!commands.health.armed) stop_outputs();
+      } else if (result == FrameResult::BadCRC) {
+        ++commands.diagnostics.crc_errors;
       } else {
-        // Add byte to buffer
-        if (rx_index < sizeof(rx_buffer)) {
-          rx_buffer[rx_index++] = (uint8_t)c;
-        } else {
-          rx_index = 0;  // Buffer overflow, drop garbage
-        }
+        ++commands.diagnostics.decode_errors;
       }
+      restore_interrupts(flags);
     }
+    apply_target();
 
     // B. Read Sensors and Pack Telemetry Packet
     EncoderIMUTelemetry telemetry = {0};
@@ -307,62 +241,21 @@ int main() {
       }
     }
 
-    // Calculate and append CRC16 check code to telemetry packet
-    telemetry.crc16 = calculate_crc16(
-        (uint8_t *)&telemetry, sizeof(EncoderIMUTelemetry) - sizeof(uint16_t));
+    uint32_t flags = save_and_disable_interrupts();
+    telemetry.health = commands.snapshot(time_us_64());
+    restore_interrupts(flags);
 
-    // Transmit the telemetry packet to the host
     send_telemetry(telemetry);
-
-    // C. Actuate Motors (Open-loop velocity-to-PWM mapping)
-
-    // --- Left Side Motors ---
-    float left_speed = target.left_rad_sec;
-    uint16_t left_pwm = 0;
-    if (left_speed > 0.01f) {
-      gpio_put(PIN_DIR_L1, 1);
-      gpio_put(PIN_DIR_L2, 0);
-      float val = (left_speed / 15.0f) * 255.0f;
-      left_pwm = (uint16_t)(val > 255.0f ? 255.0f : val);
-    } else if (left_speed < -0.01f) {
-      gpio_put(PIN_DIR_L1, 0);
-      gpio_put(PIN_DIR_L2, 1);
-      float val = (-left_speed / 15.0f) * 255.0f;
-      left_pwm = (uint16_t)(val > 255.0f ? 255.0f : val);
-    } else {
-      gpio_put(PIN_DIR_L1, 0);
-      gpio_put(PIN_DIR_L2, 0);
-      left_pwm = 0;
+    if (telemetry.health.sample_us >= next_diagnostics_us) {
+      next_diagnostics_us = telemetry.health.sample_us + 1000000;
+      flags = save_and_disable_interrupts();
+      auto diagnostics = commands.diagnostics;
+      restore_interrupts(flags);
+      commands.percentiles(diagnostics);
+      send_telemetry(diagnostics);
     }
 
-    // --- Right Side Motors ---
-    float right_speed = target.right_rad_sec;
-    uint16_t right_pwm = 0;
-    if (right_speed > 0.01f) {
-      gpio_put(PIN_DIR_R1, 1);
-      gpio_put(PIN_DIR_R2, 0);
-      float val = (right_speed / 15.0f) * 255.0f;
-      right_pwm = (uint16_t)(val > 255.0f ? 255.0f : val);
-    } else if (right_speed < -0.01f) {
-      gpio_put(PIN_DIR_R1, 0);
-      gpio_put(PIN_DIR_R2, 1);
-      float val = (-right_speed / 15.0f) * 255.0f;
-      right_pwm = (uint16_t)(val > 255.0f ? 255.0f : val);
-    } else {
-      gpio_put(PIN_DIR_R1, 0);
-      gpio_put(PIN_DIR_R2, 0);
-      right_pwm = 0;
-    }
-
-    // Apply desk test safety limits
-    if (DESK_TEST_MODE) {
-      if (left_pwm > 65) left_pwm = 65;
-      if (right_pwm > 65) right_pwm = 65;
-    }
-
-    // Set the active duty cycles
-    pwm_set_chan_level(slice_num, chan_left, left_pwm);
-    pwm_set_chan_level(slice_num, chan_right, right_pwm);
+    watchdog_update();
 
     // D. Enforce strict 50Hz timing (20,000 microseconds)
     uint64_t execution_time = time_us_64() - start_time;

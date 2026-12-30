@@ -63,7 +63,7 @@ replacing anything.
 ## Workspace overview
 
 This repository is the central workspace for the **Homebot** robotics platform. It contains:
-1. **Host C++ Code:** High-level robot algorithms, state estimators, and native drivers (including the pico_interface package), built and managed using **Bazel**.
+1. **Host C++ Code:** High-level robot algorithms, state estimators, and native drivers, built and managed using **Bazel**.
 2. **Host Python Code:** High-level robotic behaviors, machine learning, and automation managed using **uv**.
 3. **Pico Firmware (pico_firmware):** Low-level motor control and sensor feedback running on the Raspberry Pi Pico (RP2040), built as a standalone **CMake** project.
 
@@ -77,11 +77,8 @@ homebot/
 ├── MODULE.bazel         # Bazel modules and dependency definitions
 ├── src/                 # Host C++ and Python source files
 ├── object_detection/    # Object detection machine learning pipeline
-├── pico_interface/      # C++ Host State Estimator, testing suite, and utilities
-│   ├── BUILD.bazel      # Bazel build definitions for host tools
-│   ├── CMakeLists.txt   # Legacy standalone CMake definition
-│   ├── main.cpp         # High-frequency EKF state estimator and pose publisher
-│   └── build/           # Standalone build output folder
+├── apps/manual_control/ # Keyboard control and passive state estimator
+├── mechanism/           # Shared serial protocol, drivers and estimation
 ├── pico_firmware/       # Raspberry Pi Pico embedded C/C++ firmware
 │   ├── CMakeLists.txt   # Standalone firmware CMake definition
 │   ├── main.cpp         # Low-level controller loop, PIO encoder setup, sensor queries
@@ -93,26 +90,21 @@ homebot/
 
 ---
 
-## 2. Host C++ State Estimator: pico_interface
+## 2. Manual control and state estimation
 
-The pico_interface directory contains native Linux C++ applications to handle high-frequency sensor fusion (EKF) and pose streaming. It is fully integrated into the monorepo Bazel build graph (see Section 4), but can also be compiled standalone using CMake if desired.
+Build the host and Pico from the same revision. The Pico sends sensor readings, command acknowledgments and motor state at a target of 50 Hz. It sends error counters, timing percentiles and watchdog reset information separately at about 1 Hz. See the [packet layouts and bench checks](pico_firmware/README.md#3-communication-protocol).
 
-### Building with Bazel
+```sh
+bazel build //apps/manual_control:control //apps/manual_control:run_estimator
+bazel test //pico_firmware:command_test
+```
 
-From the root directory of the workspace:
-<pre>
-# Build everything in pico_interface
-bazel build //pico_interface/...
+Choose one program per serial device. Both use `/dev/ttyACM0` by default and take an exclusive lock.
 
-# Run the state estimator
-bazel run //pico_interface:pico_interface
-</pre>
+* **Passive estimation** — `bazel run //apps/manual_control:run_estimator` reads sensor packets and skips diagnostics. It sends no motor commands.
+* **Manual control** — `bazel run //apps/manual_control:control -- --mode real` needs an interactive terminal. At the disarmed prompt, type **!** then **Enter**. Wait for **ARMED** before driving with WASD. Press **X** to quit. Read [the log fields](pico_firmware/README.md#reading-the-logs) to distinguish lost commands from lost feedback.
 
-This generates four main executables inside the build/ folder:
-* **pico_interface**: The passive state estimator. Reads telemetry from the Pico at high-frequency, runs EKF, writes status logs to logs/estimator.log, and streams raw coordinates (x,y,theta) on stdout at 20Hz (ideal for plotting over SSH).
-* **test_suite**: Executes the full unit test suite, verifying threading safety, queue stress tests, and EKF mathematical correctness.
-* **control**: Sends manual wheel velocity commands (rad/sec) to the Pico over USB.
-* **calibrate_encoders**: An interactive tool to calibrate wheel encoder tick targets.
+The Pico starts disarmed. After 100 ms without a valid command it requests zero PWM and requires fresh arming. This provisional deadline excludes interrupt and output delays. Verify the [bench procedure](pico_firmware/README.md#verification) before relying on stopping behavior. Never automate the arming keys on restart.
 
 ---
 
@@ -163,7 +155,7 @@ This compiles the firmware and outputs the executable files inside the build/ fo
 
 ## 4. High-Level C++ Host Software (Bazel)
 
-All high-level C++ applications and drivers running on the main robot computer (including the **pico_interface** package, SLAM, planners, and hardware node bridges) are compiled and executed using **Bazel**.
+All high-level C++ applications and drivers running on the main robot computer (including the manual control and estimator programs, SLAM, planners, and hardware node bridges) are compiled and executed using **Bazel**.
 
 ### Build Commands
 
@@ -172,14 +164,14 @@ To build all host C++ packages and binaries:
 bazel build //...
 </pre>
 
-To build only the pico_interface package:
+To build the two Pico host programs:
 <pre>
-bazel build //pico_interface/...
+bazel build //apps/manual_control:control //apps/manual_control:run_estimator
 </pre>
 
 To run a specific C++ target:
 <pre>
-bazel run //pico_interface:pico_interface
+bazel run //apps/manual_control:run_estimator
 </pre>
 
 ---

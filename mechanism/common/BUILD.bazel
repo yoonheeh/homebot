@@ -3,7 +3,7 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 
 cc_library(
     name = "telemetry_defs",
-    hdrs = ["telemetry.h"],
+    hdrs = ["pico_protocol.h", "telemetry.h"],
     visibility = ["//visibility:public"],
     deps = [
         "@opentelemetry-cpp//api",

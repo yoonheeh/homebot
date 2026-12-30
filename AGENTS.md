@@ -78,7 +78,7 @@ This is the central workspace for the **Homebot** robotics platform: a polyglot 
 ## Project structure
 
 - `src/` — host C++ entry points and Bazel `cc_binary` targets.
-- `pico_interface/` — C++ state estimator, telemetry bridge, unit tests, and calibration tools that talk to the Pico over USB serial.
+- `apps/manual_control/` and `mechanism/` — host programs, serial drivers and state estimation.
 - `pico_firmware/` — standalone CMake firmware for the Raspberry Pi Pico (RP2040); handles PWM motor control, quadrature encoder decoding via PIO, and MPU-6050 IMU telemetry.
 - `object_detection/` — Rockchip RK3588 NPU object-detection pipeline built around a shared `YoloEngine`.
 - `scripts/` — Python utilities for streaming, evaluation, inference testing, and deploying binaries to the robot board.
@@ -99,10 +99,10 @@ C++ and Python do not link against each other; they communicate only over IPC (U
 ```bash
 # C++ host
 bazel build //...
-bazel run //pico_interface:pico_interface
+bazel run //apps/manual_control:run_estimator
 
 # C++ cross-compile for Firefly aarch64
-bazel build --config=arm64 //pico_interface/...
+bazel build --config=arm64 //apps/manual_control:control //apps/manual_control:run_estimator
 
 # Python
 uv sync
@@ -121,7 +121,10 @@ uv run python scripts/test_inference.py
 
 Host ↔ Pico exchange COBS-encoded, CRC16-CCITT-protected packets over USB serial at 115200 baud:
 
-- Host → Pico: `VelocityTarget` (left/right wheel speeds in rad/s).
-- Pico → Host: `EncoderIMUTelemetry` (encoder counts + accelerometer + gyroscope).
+- Host → Pico sends 35-byte `VelocityTarget` packets with boot ID, echoed Pico time, session, sequence, operation and wheel velocities.
+- Pico → host sends 84-byte `EncoderIMUTelemetry` packets at a target of 50 Hz with sensors, acknowledgments and motor state. Only these refresh the host feedback deadline.
+- Pico → host also sends 42-byte `CommandDiagnostics` packets at about 1 Hz with boot ID, error counts, timing statistics and watchdog reset status.
 
-The host fuses this into `(x, y, theta)` pose using an EKF in `pico_interface/include/pico_interface/StateEstimator.hpp`.
+The decoded lengths include the CRC. Both programs share `mechanism/common/pico_protocol.h` at the repository root. See `pico_firmware/README.md` for field offsets and bench verification. Run `bazel test //pico_firmware:command_test` from the repository root.
+
+Real control needs a terminal and explicit arming with ! followed by Enter. A timer interrupt checks the provisional 100 ms deadline independently of sensor and USB calls. Timeout clears motor outputs and requires rearming. A separate 500 ms watchdog resets stalled firmware. Never automate arming on startup.
