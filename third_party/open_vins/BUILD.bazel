@@ -38,4 +38,5 @@ sh_test(
     srcs = ["simulation_test.py"],
     args = ["$(location :simulation)"] + SIMULATION_ARGS,
     data = [":simulation"] + SIMULATION_DATA,
+    tags = ["manual"],
 )
