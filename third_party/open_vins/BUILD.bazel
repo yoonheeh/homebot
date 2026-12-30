@@ -57,3 +57,18 @@ cc_binary(
         "@opencv//:imgcodecs",
     ],
 )
+
+cc_binary(
+    name = "live",
+    srcs = ["live.cpp"],
+    tags = ["manual"],
+    deps = ["@open_vins//:ov_msckf"],
+)
+
+sh_test(
+    name = "live_test",
+    srcs = ["live_test.py"],
+    args = ["$(location :live)"],
+    data = [":live"],
+    tags = ["manual"],
+)
