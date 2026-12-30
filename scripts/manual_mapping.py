@@ -40,7 +40,10 @@ def supervise(commands):
     finally:
         for child in children:
             if child.poll() is None:
-                child.terminate()
+                # The native viewer handles Ctrl+C by flushing its recording.
+                child.send_signal(
+                    signal.SIGINT if "--rerun" in child.args else signal.SIGTERM
+                )
         for child in children:
             try:
                 child.wait(timeout=2)
@@ -72,7 +75,18 @@ def main(argv=None):
     parser.add_argument(
         "--seconds", type=int, help="Firefly capture duration (default 60)"
     )
+    viewer = parser.add_mutually_exclusive_group()
+    viewer.add_argument(
+        "--matplotlib", action="store_true", help="Use the 2D plot instead of Rerun"
+    )
+    viewer.add_argument(
+        "--save-rrd", type=Path, help="Record to a new file without opening Rerun"
+    )
     args = parser.parse_args(argv)
+    if args.mode == "firefly" and (args.matplotlib or args.save_rrd):
+        parser.error("viewer options require desktop or replay mode")
+    if args.save_rrd and args.save_rrd.exists():
+        parser.error("choose a new recording path")
     if args.mode == "desktop":
         if args.floor_m is None or not math.isfinite(args.floor_m):
             parser.error("desktop requires a finite --floor-m")
@@ -104,6 +118,10 @@ def main(argv=None):
         [sys.executable, "-m", "mapping.live", "--floor-m", str(floor)],
         [sys.executable, "apps/pose_viewer/viewer.py", "--zenoh", "--map"],
     ]
+    if not args.matplotlib:
+        commands[1].extend(["--rerun", "--depth"])
+        if args.save_rrd:
+            commands[1].extend(["--save-rrd", str(args.save_rrd.absolute())])
     if args.mode == "replay":
         commands.append([sys.executable, "scripts/mapping_replay.py"])
         # Zenoh does not expose the selected port when listening on port zero.

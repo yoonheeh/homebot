@@ -52,9 +52,23 @@ class ReplayTest(unittest.TestCase):
                 [c[1] for c in commands],
                 ["-m", "apps/pose_viewer/viewer.py", "scripts/mapping_replay.py"],
             )
-            manual_mapping.main(["desktop", "--floor-m", "-0.4"])
+            self.assertEqual(commands[1][-4:-2], ["--rerun", "--depth"])
+            manual_mapping.main(["desktop", "--floor-m", "-0.4", "--matplotlib"])
+            self.assertNotIn("--rerun", run.call_args.args[0][1])
             self.assertEqual(run.call_args.args[0][0][-1], "-0.4")
             self.assertEqual(len(run.call_args.args[0]), 2)
+
+    def test_recording(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(manual_mapping, "supervise") as run,
+        ):
+            path = str(Path(tmp) / "demo.rrd")
+            manual_mapping.main(["desktop", "--floor-m", "0", "--save-rrd", path])
+            self.assertEqual(
+                run.call_args.args[0][1][-4:],
+                ["--rerun", "--depth", "--save-rrd", path],
+            )
 
     def test_cleanup(self):
         for interrupt in (False, True):

@@ -7,10 +7,10 @@ The launcher never starts manual control, opens the motor port or arms the robot
 ## Desktop replay
 
 Replay starts a private Zenoh router on a temporary loopback port.
-All three processes connect only to that router with discovery disabled. Use a desktop Python with a graphical Matplotlib backend.
+All three processes connect only to that router with discovery disabled. Rerun shows the map, path, heading and metric depth by default.
 
 ```sh
-uv run --no-project --with eclipse-zenoh==1.10.2 --with numpy --with matplotlib python scripts/manual_mapping.py
+uv run --no-project --with eclipse-zenoh==1.10.2 --with numpy --with rerun-sdk==0.47.0 python scripts/manual_mapping.py
 ```
 
 The launcher starts the real mapper and viewer, then publishes synthetic
@@ -18,8 +18,16 @@ IMU poses and depth images at 10 Hz. It simulates a camera moving along a
 wall at Y = 2 m. Watch the observed area grow, the path extend toward +X
 and the IMU +X heading turn by about 23 degrees. After ten seconds the
 publisher pauses for two seconds. Expect stale data, then a fresh path and
-map from the origin. After the second pause the launcher closes both programs.
-Close the plot or press Ctrl+C to stop early. Replay skips the OAK and estimator.
+map from the origin. After the second pause the launcher stops publishing and mapping.
+Press Ctrl+C in the launcher terminal to stop early. Close the Rerun
+window separately. Replay skips the OAK and estimator.
+
+To record without a GUI, append `--save-rrd demo.rrd` to the replay or
+desktop command. Choose a new path for each run. Open the recording with
+`uv run --no-project --with rerun-sdk==0.47.0 rerun demo.rrd`.
+
+For a 2D map without the depth panel, replace `--with rerun-sdk==0.47.0`
+with `--with matplotlib` and append `--matplotlib` to the launcher command.
 
 Run `python3 -B scripts/test_manual_mapping.py` for hardware-free checks of the
 commands, replay messages and child shutdown.
@@ -36,7 +44,7 @@ commands, replay messages and child shutdown.
    On the desktop, substitute the measured value.
 
    ```sh
-   uv run --no-project --with eclipse-zenoh==1.10.2 --with numpy --with matplotlib python scripts/manual_mapping.py desktop --floor-m -0.4
+   uv run --no-project --with eclipse-zenoh==1.10.2 --with numpy --with rerun-sdk==0.47.0 python scripts/manual_mapping.py desktop --floor-m -0.4
    ```
 
 3. On Firefly start one camera owner. The command prints the unique temporary
@@ -53,8 +61,8 @@ commands, replay messages and child shutdown.
    supervision. Press X to quit and disarm. Stopping mapping does **not**
    stop the robot. Stop driving before checking stale data or restarting.
 5. Let the capture duration expire. Check that the desktop reports stale data.
-   Repeat capture and confirm the previous path and map clear. Close the plot
-   or use Ctrl+C on the desktop to stop both desktop processes.
+   Repeat capture and confirm the previous path and map clear. Press Ctrl+C
+   in the desktop terminal to stop mapping. Close Rerun separately.
 
 Physical checks still required include camera timing and calibration, network
 loss and latency, agreement with measured motion and obstacles, and independent
