@@ -45,7 +45,9 @@ class SocketPath {
     if (listen) {
       // Zenoh can unlink an existing socket before binding. Never reuse a
       // directory.
-      owned_ = mkdir(directory_.c_str(), 0700) == 0;
+      if (mkdir(directory_.c_str(), 0700) != 0) return false;
+      owned_ = lstat(directory_.c_str(), &created_) == 0 &&
+               S_ISDIR(created_.st_mode) && created_.st_uid == geteuid();
       return owned_;
     }
     return lstat(directory_.c_str(), &st) == 0 && S_ISDIR(st.st_mode) &&
@@ -56,9 +58,11 @@ class SocketPath {
 
   ~SocketPath() {
     if (!owned_) return;
-    // Zenoh normally removes both entries on close. Also cover failed startup.
-    unlink(path.c_str());
-    unlink((path + ".lock").c_str());
+    // Zenoh owns its socket and lock. Remove only our original empty directory.
+    struct stat current;
+    if (lstat(directory_.c_str(), &current) ||
+        current.st_dev != created_.st_dev || current.st_ino != created_.st_ino)
+      return;
     if (rmdir(directory_.c_str()) != 0)
       std::perror("Removing socket directory");
   }
@@ -67,5 +71,6 @@ class SocketPath {
 
  private:
   std::string directory_;
+  struct stat created_ {};
   bool owned_ = false;
 };

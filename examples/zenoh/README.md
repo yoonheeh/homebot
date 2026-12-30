@@ -37,9 +37,10 @@ for a matching subscription once connected. The subscriber waits up to
 45 seconds for one valid sample. Missing peers and timeouts cause a nonzero exit.
 
 By default both programs use the same `TMPDIR` (or `/tmp` if unset).
-The subscriber creates `homebot-zenoh-<uid>` there with mode 0700. It
-removes `sample.sock`, its lock and the directory on normal exit, including
-a timeout. A pre-existing directory blocks startup. After an abrupt kill,
+The subscriber creates `homebot-zenoh-<uid>` there with mode 0700.
+Reserve that directory for Zenoh until the subscriber exits. Zenoh removes
+`sample.sock` and its lock by name on shutdown. The subscriber then removes
+the empty directory, including after a timeout. A pre-existing directory blocks startup. After an abrupt kill,
 use a fresh private directory rather than deleting a potentially active socket.
 For parallel runs use a different short, private `TMPDIR` for each pair.
 Use an absolute path without symlinks, spaces or special characters.

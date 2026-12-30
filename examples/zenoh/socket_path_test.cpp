@@ -29,7 +29,6 @@ TEST(SocketPath, OnlyCreatorRemovesDirectory) {
       EXPECT_FALSE(sender.prepare(root, false));  // No socket yet.
     }
     EXPECT_EQ(lstat(dir.c_str(), &st), 0);
-    std::ofstream(first.path + ".lock");
   }
   EXPECT_NE(lstat(dir.c_str(), &st), 0);
   EXPECT_EQ(rmdir(root), 0);
@@ -65,5 +64,30 @@ TEST(SocketPath, RefusesForeignEntries) {
   EXPECT_EQ(value, "keep");
   EXPECT_EQ(unlink(file.c_str()), 0);
   EXPECT_EQ(rmdir(dir.c_str()), 0);
+  EXPECT_EQ(rmdir(root), 0);
+}
+
+TEST(SocketPath, LeavesReplacementsAlone) {
+  char root[] = TEST_PARENT "/zenoh-test-XXXXXX";
+  ASSERT_NE(mkdtemp(root), nullptr);
+  std::string dir =
+      std::string(root) + "/homebot-zenoh-" + std::to_string(geteuid());
+  const auto saved = dir + ".saved";
+  {
+    SocketPath listener;
+    ASSERT_TRUE(listener.prepare(root, true));
+    ASSERT_EQ(rename(dir.c_str(), saved.c_str()), 0);
+    ASSERT_EQ(mkdir(dir.c_str(), 0700), 0);
+    std::ofstream(listener.path) << "keep";
+    std::ofstream(listener.path + ".lock") << "keep";
+  }
+  for (auto suffix : {"/sample.sock", "/sample.sock.lock"}) {
+    std::string value;
+    std::ifstream(dir + suffix) >> value;
+    EXPECT_EQ(value, "keep");
+    unlink((dir + suffix).c_str());
+  }
+  rmdir(dir.c_str());
+  rmdir(saved.c_str());
   EXPECT_EQ(rmdir(root), 0);
 }
