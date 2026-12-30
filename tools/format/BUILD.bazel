@@ -3,6 +3,7 @@ load("@aspect_rules_lint//format:defs.bzl", "format_multirun")
 format_multirun(
     name = "format",
     cc = "@llvm_toolchain//:bin/clang-format",
+    cc_check_args = ["-style=Google", "--dry-run", "-Werror"],
     cc_fix_args = [
         "-style=Google",
         "-i",

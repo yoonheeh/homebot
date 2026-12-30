@@ -1,0 +1,82 @@
+"""Check the current commit from the root of a Homebot checkout."""
+
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+
+SOURCES = (
+    ".py",
+    ".cc",
+    ".cpp",
+    ".cxx",
+    ".h",
+    ".hh",
+    ".hpp",
+    ".hxx",
+    ".inc",
+    ".inl",
+)
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args])
+
+
+def clean_head():
+    head = git("rev-parse", "HEAD").strip().decode()
+    if git("--no-optional-locks", "status", "--porcelain", "--untracked-files=all"):
+        sys.exit(
+            "Run git status and commit or stash changes (including untracked files)."
+        )
+    return head
+
+
+def bazel(action, *args):
+    cmd = ["bazel", action, "--lockfile_mode=off", *args]
+    print("+", shlex.join(cmd), flush=True)
+    if subprocess.run(cmd).returncode:
+        sys.exit(f"Fix the errors above and retry: {shlex.join(cmd)}")
+
+
+def main():
+    if git("rev-parse", "--show-prefix").strip():
+        sys.exit("Run python3 tools/check_push.py from the repository root.")
+    head = clean_head()
+    try:
+        base = git("merge-base", "refs/remotes/origin/main", head).strip().decode()
+    except subprocess.CalledProcessError:
+        sys.exit(
+            "No common base with origin/main. Run git fetch origin main and retry."
+        )
+
+    paths = git("diff", "--name-only", "-z", "--diff-filter=ACMRT", base, head, "--")
+    sources = []
+    for name in os.fsdecode(paths).split("\0"):
+        if not name.endswith(SOURCES):
+            continue
+        # rules_lint expands paths in a shell before passing them to find.
+        if any(c in name for c in " \t\n*?[") or Path(name).is_symlink():
+            sys.exit(
+                f"Cannot safely format {name!r}. Use a regular file and simple path."
+            )
+        sources.append("./" + name)
+
+    print(f"Checking {head} against {base}", flush=True)
+    if sources:
+        bazel("run", "//tools/format:format.check", "--", *sources)
+    bazel("test", "//...", "--build_tests_only")
+    bazel("build", "//apps/...")
+    if clean_head() != head:
+        sys.exit("HEAD changed while checking. Run python3 tools/check_push.py again.")
+    print(f"Checks passed for {head}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError as error:
+        sys.exit(f"Failed to run {shlex.join(error.cmd)}. Check your Git checkout.")
+    except OSError as error:
+        sys.exit(f"Cannot run checks: {error}. Check Git, Bazel and file permissions.")
