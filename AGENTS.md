@@ -22,6 +22,13 @@ now in [apps/manual_control](apps/manual_control/BUILD.bazel).
 
 # Choosing checks
 
+Review the whole PR diff and choose checks based on what could break.
+Explain what you ran and why you skipped any broader checks.
+
+- **Instructions only** — For changes limited to agent guides such as
+  `AGENTS.md`, review the diff, check links and file references, and run
+  `git diff --check`. Skip Bazel setup, builds and tests. If you change
+  a command, check it against the script or BUILD.bazel that defines it.
 - **Host code** — Run the nearest test while editing. For example, after
   changing the teleop controller, run
   `bazel test --lockfile_mode=off //infrastructure/teleop:test_controller`.
@@ -42,10 +49,12 @@ now in [apps/manual_control](apps/manual_control/BUILD.bazel).
   deploying, flashing or moving hardware. Report what passed, what failed
   and which device checks remain unrun and why.
 
-Before pushing, follow [Before pushing](README.md#before-pushing) with
+Use the full suite for shared code, build configuration or changes whose
+effects are hard to isolate. Follow [Before pushing](README.md#before-pushing) with
 Python 3.9+, Git and Bazel on PATH and a clean, committed checkout.
 [tools/check_push.py](tools/check_push.py) checks formatting, runs native
-tests and builds host-compatible apps.
+tests and builds host-compatible apps. The optional pre-push hook runs
+these checks on every push, including instruction-only changes.
 
 # Shared resources
 
