@@ -41,6 +41,8 @@ pico_generate_pio_header(pico_firmware ${CMAKE_CURRENT_LIST_DIR}/quadrature_enco
 # 7. Link the required hardware libraries
 target_link_libraries(pico_firmware PRIVATE
     pico_stdlib       # Core utilities, UART, GPIO
+    pico_rand
+    hardware_watchdog
     hardware_pio      # Programmable I/O for the encoders
     hardware_pwm      # PWM for the motor shield
     hardware_timer    # High-precision time_us_64() for the control loop

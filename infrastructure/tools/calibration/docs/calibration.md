@@ -1,5 +1,7 @@
 # Wheel Radius / Odometry Calibration
 
+> **Compatibility warning** — Tracked in [#77](https://github.com/yoonheeh/homebot/issues/77). The automatic drive procedure below uses an older `control` interface. The current [manual controller](../../../../README.md#2-manual-control-and-state-estimation) requires interactive arming and does not accept positional wheel speeds. Do not use this procedure to command motion with the current firmware. For passive readings, run `bazel run //apps/manual_control:run_estimator` with no other serial reader.
+
 The host-side `StateEstimator` needs three physical parameters to convert encoder ticks and IMU rates into robot pose:
 
 - `wheel_radius` — effective wheel radius in meters.

@@ -89,40 +89,84 @@ The PIO module utilizes consecutive pin pairs (`GP(X)` and `GP(X+1)`) for hardwa
 
 ## 3. Communication Protocol
 
-All communications over the USB serial interface are wrapped using **COBS (Consistent Overhead Byte Stuffing)** to guarantee that `0x00` is used strictly as a packet delimiter, preventing frame corruption. Every packet contains a **CRC16-CCITT** trailing word to prevent the consumption of noise-distorted bytes.
+The host and Pico share [pico_protocol.h](../mechanism/common/pico_protocol.h). Each packed little-endian packet ends with CRC16-CCITT over all preceding fields. COBS encoding reserves zero for the frame delimiter. The receiver checks the decoded length and CRC before using the packet. Length identifies the packet type. There is no separate version or type byte.
 
-### A. Host to Pico: `VelocityTarget` Struct (10 Bytes)
+| Packet | Direction | Target rate | Decoded bytes | Bytes including COBS and delimiter |
+| --- | --- | ---: | ---: | ---: |
+| `VelocityTarget` | Host to Pico | 50 Hz while driving | 35 | 37 |
+| `EncoderIMUTelemetry` | Pico to host | 50 Hz | 84 | 86 |
+| `CommandDiagnostics` | Pico to host | 1 Hz | 50 | 52 |
 
-Sent by the Linux state estimator to command speeds.
+The Pico sends control feedback first, then diagnostics on the first loop and whenever at least one second has elapsed since the previous diagnostic sample. At nominal rates this uses 4,352 bytes/s from Pico to host, down from 5,900 bytes/s for the combined 116-byte packet. The command stream still uses 1,850 bytes/s at 50 Hz.
 
-```cpp
-struct __attribute__((packed)) VelocityTarget {
-    float left_rad_sec;   // Command Left speed (rad/s)
-    float right_rad_sec;  // Command Right speed (rad/s)
-    uint16_t crc16;       // Checksum on the 2 floats
-};
+### Packet layouts
+
+Offsets start at zero in the decoded packet. Each row lists fields in transmission order.
+
+| Packet | Bytes | Fields |
+| --- | --- | --- |
+| Command | 0–23 | `boot_id` and echoed `sample_us` (64 bits each), `session` and `seq` (32 bits each) |
+| Command | 24–34 | Operation (1 arm, 2 drive, 3 disarm), two 32-bit wheel speeds in rad/s, CRC |
+| Control | 0–43 | 32-bit sensor timestamp, four signed encoder counts, three acceleration and three gyro floats |
+| Control | 44–71 | `boot_id`, `sample_us`, `session`, last `accepted` and `applied` sequence numbers |
+| Control | 72–83 | `age_us`, `gap_us`, last stop (0 boot, 1 timeout, 2 operator), armed flag, CRC |
+| Diagnostics | 0–14 | 64-bit `boot_id`, 32-bit `max_gap_us`, three one-byte percentiles in ms (95, 99, 99.9) |
+| Diagnostics | 15–38 | Six 32-bit counters (missing, CRC errors, decode errors, stale, invalid, timeouts) |
+| Diagnostics | 39–49 | Two 32-bit counts of overwritten control and diagnostic packets, watchdog reset flag, CRC |
+
+Only valid control feedback updates the host's view of motor state and supplies the timestamp echoed in commands. Diagnostics cannot authorize motion or extend the feedback deadline. The passive estimator queues only control packets. Use the logged boot ID to match diagnostics to a Pico boot.
+
+### When the host stops reading
+
+`TelemetryTx` in [telemetry_tx.h](telemetry_tx.h) holds one waiting control sample and one waiting diagnostic sample. Newer samples replace older waiting ones of the same type. Each USB service pass checks the available transmit space before starting a complete frame. If a write accepts only part of a frame, the Pico keeps its remaining bytes and sends them before starting another frame. The main loop keeps processing commands and feeding the watchdog without waiting for USB space.
+
+Data already in USB or Linux buffers may still arrive first when reads resume. Check the Pico sample time and session before interpreting old feedback. A host pause can skip IMU measurements. Encoder counts are cumulative.
+
+* `telemetry_dropped` and `diagnostics_dropped` count replaced control and diagnostic samples since boot, including periods with no open reader. Compare the change over the interval of interest. They do not count lost host commands or losses after the Pico handed bytes to USB.
+* `watchdog_reset` uses `watchdog_enable_caused_reboot()` before enabling the new watchdog. This distinguishes watchdog expiry from an SDK-requested reboot.
+* Hosts expecting 42-byte diagnostics must be rebuilt for the new 50-byte packet. Control feedback and commands retain their previous lengths.
+
+### Command loss and rearming
+
+Build the host and Pico together. Hosts expecting the previous combined packet cannot read this split stream. Use either `control` or `run_estimator` on the serial device. They take an exclusive lock because two readers would split the byte stream.
+
+Real `control` requires a terminal. Wait for the disarmed prompt, type **!** followed by **Enter**, then wait for **ARMED** before using WASD. X quits. Arming sends zero speed. A restarted process ignores an existing armed session. Do not script the arming keys or have systemd replay them. Simulation keeps its existing controls.
+
+Each command echoes the latest Pico boot ID, session and telemetry time. The Pico rejects old sessions, timestamps at least 100 ms old, duplicates, backwards sequences and non-finite velocities. An arm packet must have sequence zero and zero speeds. Drive and disarm packets advance the sequence. Timeout or disarm changes the session. Only a new arm can resume motion.
+
+The Pico checks the **provisional 100 ms** deadline about every millisecond in a dedicated timer interrupt. It clears GP10, GP11, GP14 and GP15 and requests zero PWM on GP12 and GP13. Interrupt latency and the PWM cycle add delay. The separate 500 ms watchdog resets stalled firmware. A reset loses counters. Both STBY pins are documented as tied high, so these writes cannot put the drivers in standby. Verify the installed boards, reset pin levels and actual driver outputs before relying on them.
+
+### Reading the logs
+
+`control` writes state changes, failures and one-second summaries to stderr. A service capturing stderr can retain these in journald. Loss of valid control feedback for 100 ms clears local permission to drive. UNKNOWN means the host cannot establish motor state. Remaining Pico measurements are the last received values.
+
+* `motor_state` and `last_stop` appear on state changes. The host prints `command_diagnostics` when a valid diagnostic packet arrives. Counters may lag the state change by about a second or longer if a packet is lost.
+* Compare `generated` (host calls), `send_hz` (complete writes), `write_errors` and `max_send_gap_us` (last reporting interval) with `telemetry_hz` and `telemetry_age_us` for control feedback. `bad_frames` includes malformed or corrupt packets of either telemetry type.
+* Compare `seq` (last attempted), `accepted` and `applied` (last sequence written to PWM). Multiple accepted commands can arrive during one loop. Only the newest reaches PWM. Applied does not confirm wheel movement.
+* `missing` counts skipped sequence numbers when a later command arrives. A corrupt frame can count as both a CRC error and a subsequent gap. Trailing losses may only show up as a timeout. Check `crc`, `decode`, `invalid`, `stale` and `timeouts` separately. These Pico counters accumulate until reset.
+* `age_us` is time since acceptance at the telemetry sample. UINT32_MAX means no command yet or saturated age. `p95_ms`, `p99_ms`, `p999_ms` (99.9th percentile) and `max_gap_us` cover intervals between accepted commands within armed sessions since boot. Percentiles round up to milliseconds. Expirations are excluded, so always inspect timeout counts too.
+
+After a USB reset, Linux can assign a different device number. Run `ls -l /dev/serial/by-id/` and restart `control --mode real --port <path>` with the matching Pico symlink. The previous serial descriptor cannot follow a reconnect. The controller starts without permission to drive.
+
+### Verification
+
+See the [zero-speed Firefly results and remaining checks](bench-54.md).
+
+Run from the repository root on a host with a C++17 compiler.
+
+```sh
+c++ -std=c++17 -I. -Wall -Wextra -Werror -fsanitize=address,undefined pico_firmware/tests/command_test.cpp -o /tmp/homebot-command-test
+/tmp/homebot-command-test
+bazel test //pico_firmware:command_test
+bazel build //apps/manual_control:control //apps/manual_control:run_estimator
 ```
 
-### B. Pico to Host: `EncoderIMUTelemetry` Struct (46 Bytes)
+For a separately authorized bench test, first isolate motor power. Confirm board wiring and capture GP10–GP15, STBY and reset with a logic analyzer. Use a spare GPIO on a test build to mark each accepted command. Record the maximum delay from the last marker to both PWM outputs low and direction pins low across repeated trials at different PWM phases.
 
-Streamed by the Pico at 50Hz for real-time sensor fusion.
-
-```cpp
-struct __attribute__((packed)) EncoderIMUTelemetry {
-    uint32_t timestamp_us; // Hardware microsecond timestamp since boot
-    int32_t count_fl;      // Front-Left encoder count
-    int32_t count_rl;      // Rear-Left encoder count
-    int32_t count_fr;      // Front-Right encoder count
-    int32_t count_rr;      // Rear-Right encoder count
-    float accel_x;         // Accelerometer X (g-forces: earth gravity ~ 1.0g)
-    float accel_y;         // Accelerometer Y (g-forces)
-    float accel_z;         // Accelerometer Z (g-forces)
-    float gyro_x;          // Gyroscope X (rad/s)
-    float gyro_y;          // Gyroscope Y (rad/s)
-    float gyro_z;          // Gyroscope Z (rad/s)
-    uint16_t crc16;        // Checksum on the first 44 bytes
-};
-```
+1. Record normal command intervals under representative load. Drop three frames, corrupt a CRC, replay a sequence and pause sending. Check each counter and confirm invalid frames cannot extend the deadline.
+2. Kill and restart the host. Disconnect USB data while keeping the Pico powered. Restore the link and replay buffered frames. Verify no drive until fresh explicit arming.
+3. Keep the serial port open and pause reads for at least three seconds. Drain buffered frames and verify a stable boot ID, rising drop counts, valid CRCs and a disarmed state after command loss. Stall I²C separately with interrupts running and confirm the timer stops drive before watchdog reset. Separately stall with interrupts masked to characterize watchdog-only behavior. Capture pin levels through reset and startup.
+4. With separately authorized, restrained hardware, verify actual driver behavior and wheel stopping time. Record those separately from the GPIO timing. If outputs can drive during reset, resolve driver enable wiring before operation. Review measurements before accepting the timeout.
 
 ---
 
