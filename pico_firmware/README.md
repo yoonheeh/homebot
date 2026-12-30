@@ -95,9 +95,9 @@ The host and Pico share [pico_protocol.h](../mechanism/common/pico_protocol.h). 
 | --- | --- | ---: | ---: | ---: |
 | `VelocityTarget` | Host to Pico | 50 Hz while driving | 35 | 37 |
 | `EncoderIMUTelemetry` | Pico to host | 50 Hz | 84 | 86 |
-| `CommandDiagnostics` | Pico to host | 1 Hz | 42 | 44 |
+| `CommandDiagnostics` | Pico to host | 1 Hz | 50 | 52 |
 
-The Pico sends control feedback first, then diagnostics on the first loop and whenever at least one second has elapsed since the previous diagnostic sample. At nominal rates this uses 4,344 bytes/s from Pico to host, down from 5,900 bytes/s for the combined 116-byte packet. The command stream still uses 1,850 bytes/s at 50 Hz.
+The Pico sends control feedback first, then diagnostics on the first loop and whenever at least one second has elapsed since the previous diagnostic sample. At nominal rates this uses 4,352 bytes/s from Pico to host, down from 5,900 bytes/s for the combined 116-byte packet. The command stream still uses 1,850 bytes/s at 50 Hz.
 
 ### Packet layouts
 
@@ -111,9 +111,20 @@ Offsets start at zero in the decoded packet. Each row lists fields in transmissi
 | Control | 44–71 | `boot_id`, `sample_us`, `session`, last `accepted` and `applied` sequence numbers |
 | Control | 72–83 | `age_us`, `gap_us`, last stop (0 boot, 1 timeout, 2 operator), armed flag, CRC |
 | Diagnostics | 0–14 | 64-bit `boot_id`, 32-bit `max_gap_us`, three one-byte percentiles in ms (95, 99, 99.9) |
-| Diagnostics | 15–41 | Six 32-bit counters (missing, CRC errors, decode errors, stale, invalid, timeouts), watchdog reset flag, CRC |
+| Diagnostics | 15–38 | Six 32-bit counters (missing, CRC errors, decode errors, stale, invalid, timeouts) |
+| Diagnostics | 39–49 | Two 32-bit counts of overwritten control and diagnostic packets, watchdog reset flag, CRC |
 
 Only valid control feedback updates the host's view of motor state and supplies the timestamp echoed in commands. Diagnostics cannot authorize motion or extend the feedback deadline. The passive estimator queues only control packets. Use the logged boot ID to match diagnostics to a Pico boot.
+
+### When the host stops reading
+
+`TelemetryTx` in [telemetry_tx.h](telemetry_tx.h) holds one waiting control sample and one waiting diagnostic sample. Newer samples replace older waiting ones of the same type. Each USB service pass checks the available transmit space before starting a complete frame. If a write accepts only part of a frame, the Pico keeps its remaining bytes and sends them before starting another frame. The main loop keeps processing commands and feeding the watchdog without waiting for USB space.
+
+Data already in USB or Linux buffers may still arrive first when reads resume. Check the Pico sample time and session before interpreting old feedback. A host pause can skip IMU measurements. Encoder counts are cumulative.
+
+* `telemetry_dropped` and `diagnostics_dropped` count replaced control and diagnostic samples since boot, including periods with no open reader. Compare the change over the interval of interest. They do not count lost host commands or losses after the Pico handed bytes to USB.
+* `watchdog_reset` uses `watchdog_enable_caused_reboot()` before enabling the new watchdog. This distinguishes watchdog expiry from an SDK-requested reboot.
+* Hosts expecting 42-byte diagnostics must be rebuilt for the new 50-byte packet. Control feedback and commands retain their previous lengths.
 
 ### Command loss and rearming
 
@@ -154,7 +165,7 @@ For a separately authorized bench test, first isolate motor power. Confirm board
 
 1. Record normal command intervals under representative load. Drop three frames, corrupt a CRC, replay a sequence and pause sending. Check each counter and confirm invalid frames cannot extend the deadline.
 2. Kill and restart the host. Disconnect USB data while keeping the Pico powered. Restore the link and replay buffered frames. Verify no drive until fresh explicit arming.
-3. Stall I²C and telemetry separately while interrupts run. Confirm the timer stops drive before watchdog reset. Separately stall with interrupts masked to characterize watchdog-only behavior. Capture pin levels through reset and startup.
+3. Keep the serial port open and pause reads for at least three seconds. Drain buffered frames and verify a stable boot ID, rising drop counts, valid CRCs and a disarmed state after command loss. Stall I²C separately with interrupts running and confirm the timer stops drive before watchdog reset. Separately stall with interrupts masked to characterize watchdog-only behavior. Capture pin levels through reset and startup.
 4. With separately authorized, restrained hardware, verify actual driver behavior and wheel stopping time. Record those separately from the GPIO timing. If outputs can drive during reset, resolve driver enable wiring before operation. Review measurements before accepting the timeout.
 
 ---

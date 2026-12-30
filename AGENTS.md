@@ -123,7 +123,7 @@ Host ↔ Pico exchange COBS-encoded, CRC16-CCITT-protected packets over USB seri
 
 - Host → Pico sends 35-byte `VelocityTarget` packets with boot ID, echoed Pico time, session, sequence, operation and wheel velocities.
 - Pico → host sends 84-byte `EncoderIMUTelemetry` packets at a target of 50 Hz with sensors, acknowledgments and motor state. Only these refresh the host feedback deadline.
-- Pico → host also sends 42-byte `CommandDiagnostics` packets at about 1 Hz with boot ID, error counts, timing statistics and watchdog reset status.
+- Pico → host also sends 50-byte `CommandDiagnostics` packets at about 1 Hz with boot ID, error counts, overwritten sample counts, timing statistics and watchdog reset status. USB transmission keeps the newest waiting packet of each type without waiting for the host to read.
 
 The decoded lengths include the CRC. Both programs share `mechanism/common/pico_protocol.h` at the repository root. See `pico_firmware/README.md` for field offsets and bench verification. Run `bazel test //pico_firmware:command_test` from the repository root.
 

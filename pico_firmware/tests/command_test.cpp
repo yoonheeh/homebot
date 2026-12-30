@@ -1,8 +1,10 @@
 #include <sys/socket.h>
 
 #include <cassert>
+#include <vector>
 
 #include "../command_state.h"
+#include "../telemetry_tx.h"
 #include "mechanism/hal/serial_motor_driver.h"
 
 static void deadlines() {
@@ -102,6 +104,98 @@ static void mixed_frames() {
   assert(control.health.accepted == 54);
 }
 
+struct FakeUsb {
+  size_t space = 0;
+  size_t limit = 256;
+  std::vector<uint8_t> stream;
+
+  size_t available() const { return space; }
+
+  size_t write(const uint8_t* bytes, size_t length) {
+    assert(length <= space);
+    size_t count = std::min(length, limit);
+    stream.insert(stream.end(), bytes, bytes + count);
+    space -= count;
+    return count;
+  }
+};
+
+static void backpressure() {
+  TelemetryTx tx;
+  FakeUsb usb;
+  EncoderIMUTelemetry sample{};
+  CommandDiagnostics stats{};
+  // No capacity for a minute. The producer must never wait.
+  for (unsigned i = 1; i <= 3000; ++i) {
+    sample.timestamp_us = i * 20000;
+    tx.offer(sample);
+    if (i % 50 == 0) {
+      stats.missing = i / 50;
+      tx.offer(stats);
+    }
+    tx.pump(usb);
+  }
+  assert(usb.stream.empty());
+  usb.space = sizeof(sample) + 1;
+  tx.pump(usb);
+  assert(usb.stream.empty());
+  usb.space = sizeof(sample) + 2;
+  tx.pump(usb);
+  assert(usb.space == 0);
+  usb.space = 256;
+  tx.pump(usb);
+
+  PacketReader<EncoderIMUTelemetry> reader;
+  EncoderIMUTelemetry control{};
+  CommandDiagnostics received{};
+  std::vector<FrameResult> results;
+  for (auto byte : usb.stream) {
+    auto result = reader.feed(byte, control, &received);
+    if (result != FrameResult::Pending) results.push_back(result);
+  }
+  assert(results.size() == 2 && results[0] == FrameResult::Valid &&
+         results[1] == FrameResult::Diagnostics);
+  assert(control.timestamp_us == 60000000);
+  assert(received.missing == 60 && received.telemetry_dropped == 2999 &&
+         received.diagnostics_dropped == 59);
+}
+
+static void short_writes() {
+  TelemetryTx tx;
+  FakeUsb usb;
+  usb.space = 256;
+  usb.limit = 0;
+  EncoderIMUTelemetry sample{};
+  tx.offer(sample);
+  tx.pump(usb);  // A zero write leaves the sample replaceable.
+  sample.timestamp_us = 1;
+  tx.offer(sample);
+  usb.limit = 7;
+  tx.pump(usb);
+  assert(usb.stream.size() == 7);
+  sample.timestamp_us = 2;
+  tx.offer(sample);
+  sample.timestamp_us = 3;
+  tx.offer(sample);
+  tx.offer(CommandDiagnostics{});
+  for (int i = 0; i < 60; ++i) tx.pump(usb);
+  PacketReader<EncoderIMUTelemetry> reader;
+  CommandDiagnostics received{};
+  std::vector<uint32_t> timestamps;
+  int diagnostics = 0;
+  for (auto byte : usb.stream) {
+    auto result = reader.feed(byte, sample, &received);
+    if (result == FrameResult::Valid)
+      timestamps.push_back(static_cast<uint32_t>(sample.timestamp_us));
+    else if (result == FrameResult::Diagnostics)
+      ++diagnostics;
+    else
+      assert(result == FrameResult::Pending);
+  }
+  assert((timestamps == std::vector<uint32_t>{1, 3}));
+  assert(diagnostics == 1 && received.telemetry_dropped == 2);
+}
+
 static void serial() {
   int fd[2];
   assert(socketpair(AF_UNIX, SOCK_STREAM, 0, fd) == 0);
@@ -178,5 +272,7 @@ int main() {
   deadlines();
   frames();
   mixed_frames();
+  backpressure();
+  short_writes();
   serial();
 }

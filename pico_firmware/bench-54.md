@@ -2,7 +2,7 @@
 
 Motor power was disconnected. Every valid drive command requested zero velocity. The tests used the RP2040 over USB serial, first with a test sender and then with the ARM64 build of `apps/manual_control:control`. The firmware ELF had SHA-256 `c81a67b26b2a44e838421930913e6e331fc9340300c3f63216c08a7bc1ffa7f2`.
 
-## Observations
+## Original firmware with blocking writes
 
 | Test | Pico feedback |
 | --- | --- |
@@ -17,6 +17,21 @@ Motor power was disconnected. Every valid drive command requested zero velocity.
 | Kill the real controller after sequence 72 and immediately restart without arm input | The new process initially saw the old armed session, sent no commands and reported disarmed after expiry. |
 
 The Pico samples control feedback about every 20 ms. The largest first disarmed age observed in the two sender interruption tests was 120.138 ms. These samples cannot establish the time of the GPIO transition. The USB interruption and read pause tests only establish the state observed after reconnection. The watchdog flag alone cannot distinguish a deliberate reboot from a firmware stall.
+
+## Retest with nonblocking USB writes
+
+The replacement firmware ELF had SHA-256 `4e3b7ab3f9a4996f8e15a9a5b449b2f1b7add333082ac1026996b20e0a62d09b`. Motor power remained disconnected. The Pico reported the same boot ID (`15274319656518733510`) throughout these tests and `watchdog_reset=0`.
+
+For each pause, the sender armed at zero, verified ten zero-speed commands were applied, then left the port open without reading. It injected one bad CRC 250 ms before reads resumed. After draining buffered data, the host checked the current session, counters and CRCs. Each pause produced one timeout and one command CRC error. The Pico rejected replayed packets and accepted a fresh zero-speed arm and explicit disarm.
+
+| Read pause | Control samples replaced | Diagnostics replaced | Invalid telemetry frames | Pico rebooted |
+| --- | ---: | ---: | ---: | --- |
+| 3 seconds | 84 | 1 | 0 | No |
+| 10 seconds | 434 | 8 | 0 | No |
+
+Counts are differences between diagnostic samples. They exclude the time before the port was opened. Both runs drained 66 control frames before reaching the first sample at or beyond the end of the pause. Firmware can replace its own waiting packets but cannot withdraw data already accepted by USB or buffered on Linux.
+
+Repeated the SIGSTOP and SIGKILL tests after 50 zero-speed commands. The first disarmed reports showed command ages of 120.256 ms and 100.260 ms respectively. Invalid and continuous malformed traffic did not prevent expiry. A 500 ms USB data interruption advanced the session without a reset. After killing and restarting the updated ARM64 controller, the new process sent no commands and reported a timeout and disarmed state.
 
 ## Remaining verification
 

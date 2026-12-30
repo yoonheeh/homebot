@@ -1,6 +1,3 @@
-#include <stdio.h>
-#include <string.h>
-
 #include "command_state.h"
 #include "hardware/i2c.h"
 #include "hardware/irq.h"
@@ -12,6 +9,8 @@
 #include "pico/rand.h"
 #include "pico/stdlib.h"
 #include "quadrature_encoder.pio.h"
+#include "telemetry_tx.h"
+#include "tusb.h"
 
 // Safety configuration for desktop testing.
 const bool DESK_TEST_MODE = false;
@@ -90,15 +89,15 @@ static void apply_target() {
   restore_interrupts(flags);
 }
 
-template <class Packet>
-void send_telemetry(Packet& telemetry) {
-  uint8_t encoded_buffer[sizeof(Packet) + 2];
-  size_t encoded_len = encode_packet(telemetry, encoded_buffer);
-  // Send raw bytes using non-converting SDK output
-  for (size_t i = 0; i < encoded_len; ++i) {
-    putchar_raw(encoded_buffer[i]);
+static_assert(CFG_TUD_CDC_TX_BUFSIZE >= sizeof(EncoderIMUTelemetry) + 2,
+              "USB FIFO must hold a full control frame");
+
+struct UsbSerial {
+  size_t available() const { return tud_cdc_write_available(); }
+  size_t write(const uint8_t* bytes, size_t length) const {
+    return tud_cdc_write(bytes, length);
   }
-}
+};
 
 int main() {
   constexpr uint32_t outputs =
@@ -106,10 +105,14 @@ int main() {
   gpio_init_mask(outputs);
   gpio_set_dir_out_masked(outputs);
   stop_outputs();
-  stdio_init_all();
+  // Keep the SDK's USB descriptors and BOOTSEL interface. Service TinyUSB
+  // here instead of running the stdio worker concurrently with CDC writes.
+  tusb_init();
+  UsbSerial usb;
+  TelemetryTx tx;
   commands.health.boot_id = get_rand_64();
   commands.diagnostics.boot_id = commands.health.boot_id;
-  commands.diagnostics.watchdog_reset = watchdog_caused_reboot();
+  commands.diagnostics.watchdog_reset = watchdog_enable_caused_reboot();
 
   // Initialize PIO and load the quadrature encoder program on pio0
   PIO pio = pio0;
@@ -164,8 +167,9 @@ int main() {
   VelocityTarget incoming{};
   while (true) {
     uint64_t start_time = time_us_64();
-    for (int i = 0; i < 256; ++i) {
-      int c = getchar_timeout_us(0);
+    tud_task_ext(0, false);
+    for (int i = 0; i < 256 && tud_cdc_connected(); ++i) {
+      int c = tud_cdc_read_char();
       if (c < 0) break;
       auto result = reader.feed(c, incoming);
       if (result == FrameResult::Pending) continue;
@@ -245,22 +249,30 @@ int main() {
     telemetry.health = commands.snapshot(time_us_64());
     restore_interrupts(flags);
 
-    send_telemetry(telemetry);
+    tx.offer(telemetry);
     if (telemetry.health.sample_us >= next_diagnostics_us) {
       next_diagnostics_us = telemetry.health.sample_us + 1000000;
       flags = save_and_disable_interrupts();
       auto diagnostics = commands.diagnostics;
       restore_interrupts(flags);
       commands.percentiles(diagnostics);
-      send_telemetry(diagnostics);
+      tx.offer(diagnostics);
     }
 
     watchdog_update();
 
-    // D. Enforce strict 50Hz timing (20,000 microseconds)
-    uint64_t execution_time = time_us_64() - start_time;
-    if (execution_time < 20000) {
-      sleep_us(20000 - execution_time);
-    }
+    // Keep servicing USB events between samples without waiting for the host
+    // to read. Only a completed control iteration feeds the watchdog.
+    const uint64_t next_sample = start_time + 20000;
+    do {
+      tud_task_ext(0, false);
+      if (tud_cdc_connected()) {
+        tx.pump(usb);
+        tud_cdc_write_flush();
+      }
+      uint64_t now = time_us_64();
+      if (now >= next_sample) break;
+      sleep_us(next_sample - now < 1000 ? next_sample - now : 1000);
+    } while (time_us_64() < next_sample);
   }
 }

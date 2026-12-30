@@ -92,7 +92,7 @@ homebot/
 
 ## 2. Manual control and state estimation
 
-Build the host and Pico from the same revision. The Pico sends sensor readings, command acknowledgments and motor state at a target of 50 Hz. It sends error counters, timing percentiles and watchdog reset information separately at about 1 Hz. See the [packet layouts and bench checks](pico_firmware/README.md#3-communication-protocol).
+Build the host and Pico from the same revision. The Pico sends sensor readings, command acknowledgments and motor state at a target of 50 Hz. When USB fills up, the Pico keeps running and replaces older unsent samples. It reports overwritten samples, errors, timing percentiles and watchdog reset information separately at about 1 Hz. See the [packet layouts and bench checks](pico_firmware/README.md#3-communication-protocol).
 
 ```sh
 bazel build //apps/manual_control:control //apps/manual_control:run_estimator

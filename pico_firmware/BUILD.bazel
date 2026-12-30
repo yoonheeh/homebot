@@ -5,6 +5,7 @@ cc_test(
     size = "small",
     srcs = [
         "command_state.h",
+        "telemetry_tx.h",
         "tests/command_test.cpp",
     ],
     copts = ["-UNDEBUG"],

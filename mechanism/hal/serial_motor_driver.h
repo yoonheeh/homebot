@@ -74,6 +74,8 @@ class SerialMotorDriver : public IMotorDriver {
   // Diagnostics never refresh the last control sample or authorize motion.
   static void reportDiagnostics(const CommandDiagnostics& d) {
     std::cerr << "command_diagnostics boot=" << d.boot_id
+              << " telemetry_dropped=" << d.telemetry_dropped
+              << " diagnostics_dropped=" << d.diagnostics_dropped
               << " watchdog_reset=" << +d.watchdog_reset
               << " p95_ms=" << +d.p95_ms << " p99_ms=" << +d.p99_ms
               << " p999_ms=" << +d.p999_ms << " max_gap_us=" << d.max_gap_us

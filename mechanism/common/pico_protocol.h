@@ -22,6 +22,7 @@ struct __attribute__((packed)) CommandDiagnostics {
   uint32_t max_gap_us;
   uint8_t p95_ms, p99_ms, p999_ms;
   uint32_t missing, crc_errors, decode_errors, stale, invalid, timeouts;
+  uint32_t telemetry_dropped, diagnostics_dropped;
   uint8_t watchdog_reset;
   uint16_t crc16;
 };
@@ -56,7 +57,7 @@ struct __attribute__((packed)) EncoderIMUTelemetry {
 // The decoded length identifies each frame on this fixed-layout link.
 static_assert(sizeof(VelocityTarget) == 35, "command layout");
 static_assert(sizeof(EncoderIMUTelemetry) == 84, "control layout");
-static_assert(sizeof(CommandDiagnostics) == 42, "diagnostics layout");
+static_assert(sizeof(CommandDiagnostics) == 50, "diagnostics layout");
 
 // Standard CRC16-CCITT helper
 inline uint16_t calculate_crc16(const uint8_t* data, size_t length) {
