@@ -1,5 +1,31 @@
 # Homebot Workspace
 
+## Before pushing
+
+Commit your changes, then run this from the checkout root with Python 3.9+,
+Git and Bazel on your PATH. Fetch first if your local `origin/main` is stale.
+
+```sh
+python3 tools/check_push.py
+```
+
+This is a manual check. It prints the commit it checked and stops at the
+first failure. Commit or stash uncommitted work, including untracked files,
+before running it. If the base is missing, run `git fetch origin main`.
+
+The command checks changed C++ and Python files since the common ancestor
+with `origin/main` without rewriting them. It runs all native Bazel tests
+and builds `//apps/...`, including `control` and `run_estimator`. Bazel skips
+targets incompatible with the host. To fix formatting, run
+`bazel run --lockfile_mode=off //tools/format:format -- path/to/file` on
+the reported files, review and commit the changes, then rerun the check.
+
+On an Apple Silicon Mac with Bazel 9.4.0, three warm-cache runs took
+0.82, 0.80 and 0.80 seconds for two changed Python files, seven cached
+tests and the application build. To measure locally, run the command once,
+then run `time python3 tools/check_push.py` three times without changing
+files. The first build can take several minutes.
+
 This repository is the central workspace for the **Homebot** robotics platform. It contains:
 1. **Host C++ Code:** High-level robot algorithms, state estimators, and native drivers (including the pico_interface package), built and managed using **Bazel**.
 2. **Host Python Code:** High-level robotic behaviors, machine learning, and automation managed using **uv**.
