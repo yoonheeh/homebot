@@ -1,0 +1,188 @@
+"""Hardware-free tests for the optional stereo publisher."""
+
+import io
+import json
+import runpy
+import sys
+import threading
+import unittest
+from datetime import timedelta
+from unittest.mock import MagicMock, Mock, patch
+
+import cv2
+import numpy as np
+
+import metric_depth as depth
+import pose_stream
+
+with patch.dict(sys.modules, depthai=MagicMock()):
+    import oak_live
+
+K = np.array([[400.0, 0, 320], [0, 400, 200], [0, 0, 1]])
+D = np.zeros(5)
+T = np.column_stack((np.eye(3), [0.01, 0.02, 0.03]))
+LR = np.column_stack((np.eye(3), [-0.08, 0.0, 0.0]))
+
+
+class DepthTest(unittest.TestCase):
+    def test_ranges(self):
+        stereo = depth.Stereo([(K, D, T)] * 2, LR)
+        left = np.random.default_rng(1).integers(256, size=(400, 640), dtype=np.uint8)
+        for shift in (16, 32):
+            z = stereo.compute(left, np.roll(left, -shift, axis=1))
+            self.assertTrue(np.isnan(z[:, 0]).all())
+            self.assertAlmostEqual(
+                np.nanmedian(z[:, 150:550]), 32 / shift, delta=0.05 * 32 / shift
+            )
+        self.assertTrue(np.isnan(stereo.compute(left, left)).all())
+
+    def test_geometry(self):
+        lr = LR.copy()
+        lr[:, :3] = cv2.Rodrigues(np.array([0.02, 0.03, 0.01]))[0]
+        lr[1, 3] = 0.004
+        stereo = depth.Stereo([(K, D, T)] * 2, lr)
+        point = np.array([0.3, 0.2, 2.0, 1.0])
+        pixels = []
+        for maps, xyz in zip(stereo.maps, [T @ point, lr @ np.r_[T @ point, 1]]):
+            uv = K @ xyz
+            x, y = maps
+            row, col = np.unravel_index(
+                np.argmin((x - uv[0] / uv[2]) ** 2 + (y - uv[1] / uv[2]) ** 2), x.shape
+            )
+            pixels.append((col, row))
+        self.assertLessEqual(abs(pixels[0][1] - pixels[1][1]), 1)
+        fx, fy, cx, cy = stereo.intrinsics
+        x, y, z = stereo.transform @ point
+        np.testing.assert_allclose(
+            [fx * x / z + cx, fy * y / z + cy], pixels[0], atol=0.6
+        )
+
+    def test_fixture(self):
+        for run in ("a" * 32, "b" * 32):
+            pose, data = depth.fixture(run, 3, 1.234567)
+            header, body = data.split(b"\n", 1)
+            h = json.loads(header)
+            self.assertNotIn(b" ", header)
+            for key in ("seq", "stream_id", "device_s"):
+                self.assertEqual(h[key], pose[key])
+            self.assertEqual(
+                (h["stream_id"], h["seq"], h["device_s"]), (run, 3, 1.234567)
+            )
+            z = np.frombuffer(body, "<f4").reshape(h["height"], h["width"])
+            self.assertAlmostEqual(float(np.nanmedian(z)), 1.94, places=6)
+            self.assertTrue(np.isnan(z[0, 0]))
+            pub = Mock()
+            pose_stream.publish(
+                pub, ["1.234567,0,0,0,0,0,0,1,1,0,0,0,0,0,0"], "live", run
+            )
+            self.assertEqual(json.loads(pub.put.call_args.args[0])["stream_id"], run)
+
+    def test_flags(self):
+        with (
+            patch.dict(sys.modules, depthai=MagicMock()),
+            patch("sys.argv", ["oak_live.py", "--metric-depth"]),
+            patch("sys.stderr", io.StringIO()),
+            self.assertRaises(SystemExit) as error,
+        ):
+            runpy.run_path(oak_live.__file__, run_name="__main__")
+        self.assertEqual(error.exception.code, 2)
+        with (
+            patch.dict(sys.modules, depthai=MagicMock()),
+            patch("sys.argv", ["oak_live.py", "--zenoh", "--metric-depth"]),
+            patch("subprocess.Popen") as process,
+            patch.object(depth, "capture_with_depth") as capture,
+            self.assertRaises(SystemExit),
+        ):
+            runpy.run_path(oak_live.__file__, run_name="__main__")
+        command = process.call_args.args[0]
+        run = command[command.index("--stream-id") + 1]
+        self.assertRegex(run, "^[0-9a-f]{32}$")
+        self.assertEqual(run, capture.call_args.args[1])
+
+    def test_capture(self):
+        def run(worker):
+            pipeline = Mock()
+            dev = pipeline.getDefaultDevice.return_value
+            dev.getDeviceName.return_value = "OAK-D-LITE"
+            dev.getConnectedIMU.return_value = "BMI270"
+            cal = dev.readCalibration.return_value
+            cal.getCameraIntrinsics.return_value = K.tolist()
+            cal.getDistortionCoefficients.return_value = D.tolist()
+            cal.getImuToCameraExtrinsics.return_value = np.column_stack(
+                (np.eye(3), [1.0, 2.0, 3.0])
+            ).tolist()
+            cal.getCameraExtrinsics.return_value = np.column_stack(
+                (np.eye(3), [-8.0, 0.0, 0.0])
+            ).tolist()
+
+            def frame(ms):
+                f = Mock()
+                f.getSequenceNum.return_value = ms
+                f.getTimestampDevice.return_value = timedelta(milliseconds=ms)
+                f.getCvFrame.return_value = np.full((400, 640), ms, np.uint8)
+                return f
+
+            left, right, imu = Mock(), Mock(), Mock()
+            for cam, stamps in [(left, [10, 20]), (right, [20])]:
+                cam.build.return_value.requestOutput.return_value.createOutputQueue.return_value.tryGet.side_effect = list(
+                    map(frame, stamps)
+                )
+            pipeline.create.side_effect = [left, right, imu]
+            packets = []
+            for ms in (5, 25):
+                sensor = Mock(sequence=ms, x=0.0, y=0.0, z=0.0)
+                sensor.getTimestampDevice.return_value = timedelta(milliseconds=ms)
+                packets.append(Mock(acceleroMeter=sensor, gyroscope=sensor))
+            imu.out.createOutputQueue.return_value.tryGetAll.side_effect = [
+                [Mock(packets=packets)],
+                [],
+            ]
+            stop = Mock()
+            stop.exists.side_effect = [False, False, True]
+            pipe = io.BytesIO()
+            with patch("builtins.print"):
+                oak_live.capture(pipeline, pipe, 10, stop_file=stop, depth=worker)
+            self.assertEqual(pipeline.create.call_count, 3)
+            return pipe.getvalue()
+
+        worker = Mock()
+        self.assertEqual(run(None), run(worker))
+        worker.offer.assert_called_once()
+        stamp, images = worker.offer.call_args.args
+        self.assertEqual(stamp, 0.02)
+        for image in images:
+            self.assertTrue((image == 20).all())
+        cameras, lr = worker.configure.call_args.args
+        np.testing.assert_allclose(lr, LR)
+        np.testing.assert_allclose(cameras[0][2], T)
+
+    def test_stalled(self):
+        started, release = threading.Event(), threading.Event()
+
+        def stall(data):
+            started.set()
+            self.assertTrue(release.wait(3))
+
+        pub = Mock()
+        pub.put.side_effect = stall
+        with depth.ThreadPoolExecutor(max_workers=1) as pool:
+            worker = depth.Worker(pub, "a" * 32, pool)
+            worker.configure([(K, D, T)] * 2, LR)
+            images = [np.zeros((400, 640), np.uint8)] * 2
+            worker.offer(0.001, images)
+            try:
+                self.assertTrue(started.wait(2))
+                for i in range(1, 100):
+                    worker.offer(i, images)
+                self.assertEqual(worker.seq, 1)
+            finally:
+                release.set()
+            worker.pending.result()
+            pub.put.assert_called_once()
+            header, body = pub.put.call_args.args[0].split(b"\n", 1)
+            self.assertEqual(json.loads(header)["device_s"], 0.001)
+            self.assertTrue(np.isnan(np.frombuffer(body, "<f4")).all())
+
+
+if __name__ == "__main__":
+    unittest.main()

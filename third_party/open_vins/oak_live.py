@@ -4,6 +4,7 @@ import argparse
 import subprocess
 import sys
 import time
+import uuid
 from collections import deque
 from contextlib import nullcontext
 from pathlib import Path
@@ -41,7 +42,7 @@ def line(pipe, *fields):
     pipe.write((" ".join(map(str, fields)) + "\n").encode())
 
 
-def camera(pipeline, cal, socket, pipe):
+def camera(pipeline, cal, socket, pipe, calibration):
     size = (640, 400)
     k = np.array(cal.getCameraIntrinsics(socket, *size))
     d = np.array(cal.getDistortionCoefficients(socket))
@@ -61,6 +62,7 @@ def camera(pipeline, cal, socket, pipe):
         raise ValueError("Invalid IMU to camera rotation")
     print(socket, k, d, transform, flush=True)
     line(pipe, k[0, 0], k[1, 1], k[0, 2], k[1, 2], *transform.flat)
+    calibration.append((k, d, transform))
     maps = cv2.initUndistortRectifyMap(k, d, None, k, size, cv2.CV_16SC2)
     cam = pipeline.create(dai.node.Camera).build(socket)
     out = cam.requestOutput(size, dai.ImgFrame.Type.GRAY8, dai.ImgResizeMode.CROP, 15.0)
@@ -83,14 +85,19 @@ def displacement(previous, image):
     return 0, float("nan"), float("nan"), float("nan")
 
 
-def capture(pipeline, pipe, seconds, motion=None, stop_file=None):
+def capture(pipeline, pipe, seconds, motion=None, stop_file=None, depth=None):
     dev = pipeline.getDefaultDevice()
     print(dev.getDeviceName(), dev.getConnectedIMU(), dev.getUsbSpeed(), flush=True)
     if dev.getDeviceName() != "OAK-D-LITE" or dev.getConnectedIMU() != "BMI270":
         raise ValueError("Expected OAK-D-LITE with BMI270")
     cal = dev.readCalibration()
     sockets = [dai.CameraBoardSocket.CAM_B, dai.CameraBoardSocket.CAM_C]
-    cameras = [camera(pipeline, cal, s, pipe) for s in sockets]
+    calibration = []
+    cameras = [camera(pipeline, cal, s, pipe, calibration) for s in sockets]
+    if depth:
+        stereo = np.array(cal.getCameraExtrinsics(*sockets, False), dtype=float)[:3]
+        stereo[:, 3] *= 0.01
+        depth.configure(calibration, stereo)
     imu = pipeline.create(dai.node.IMU)
     imu.enableIMUSensor(
         [dai.IMUSensor.ACCELEROMETER_RAW, dai.IMUSensor.GYROSCOPE_RAW], 200
@@ -169,8 +176,10 @@ def capture(pipeline, pipe, seconds, motion=None, stop_file=None):
             if sample[0] > left.last:
                 break
         line(pipe, "F", left.last)
+        raw = []
         for i, (frame, (_, maps)) in enumerate(zip(frames, cameras)):
-            image = cv2.remap(frame.getCvFrame(), *maps, cv2.INTER_LINEAR)
+            raw.append(frame.getCvFrame())
+            image = cv2.remap(raw[-1], *maps, cv2.INTER_LINEAR)
             if image.shape != (400, 640) or image.dtype != np.uint8:
                 raise ValueError("Expected 640x400 grayscale")
             if not pairs:
@@ -186,6 +195,8 @@ def capture(pipeline, pipe, seconds, motion=None, stop_file=None):
                 )
                 previous = image
             pipe.write(image.tobytes())
+        if depth:
+            depth.offer(left.last, raw)
         frames = [None, None]
         pairs += 1
     line(pipe, "E")
@@ -206,7 +217,11 @@ if __name__ == "__main__":
     )
     parser.add_argument("--stop-file", type=Path, help="Finish when this file appears")
     parser.add_argument("--zenoh", action="store_true", help="Publish live poses")
+    parser.add_argument("--metric-depth", action="store_true")
+    parser.add_argument("--connect")
     args = parser.parse_args()
+    if (args.metric_depth or args.connect) and not args.zenoh:
+        parser.error("--metric-depth and --connect require --zenoh")
     if args.stop_file and args.stop_file.exists():
         parser.error("Stop file already exists")
     if args.motion and args.motion.resolve() == Path(args.output).resolve():
@@ -219,10 +234,21 @@ if __name__ == "__main__":
             "live",
             args.output,
         ]
+        if args.connect:
+            command.extend(["--connect", args.connect])
+        if args.metric_depth:
+            import metric_depth
+
+            stream_id = uuid.uuid4().hex
+            command.extend(["--stream-id", stream_id])
     with (
         args.motion.open("x") if args.motion else nullcontext() as motion,
         subprocess.Popen(command, stdin=subprocess.PIPE) as process,
         dai.Pipeline() as pipeline,
     ):
-        capture(pipeline, process.stdin, args.seconds, motion, args.stop_file)
+        inputs = (pipeline, process.stdin, args.seconds, motion, args.stop_file)
+        if args.metric_depth:
+            metric_depth.capture_with_depth(capture, stream_id, args.connect, *inputs)
+        else:
+            capture(*inputs)
     raise SystemExit(process.returncode)

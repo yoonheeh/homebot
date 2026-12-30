@@ -80,3 +80,51 @@ For example, the last sample from a host test with synthetic rotation was
 ```json
 {"version":1,"stream_id":"902c4344259744d2b3cfb07411111ab2","seq":59,"source":"live","device_s":4.998,"frame":"openvins_local","child_frame":"imu","position_m":[0,0,1.4504278581289008e-15],"q_global_to_imu_jpl_xyzw":[0,0,-0.9950489895698953,0.09938565467878366],"initialized":true,"tracking":"unknown","position_variance_m2":[0.0027517548518834014,0.0027517548518833745,0.00275077996688784],"orientation_variance_rad2":[4.2716780472906e-6,4.271678047290623e-6,0.00040008039787820904]}
 ```
+
+## Publish synchronized metric depth
+
+Copy `metric_depth.py` alongside the three capture files above. Add
+`--metric-depth` to the `oak_live.py --zenoh` command. Optionally pass
+`--connect tcp/HOST:PORT` to make both publishers Zenoh clients with
+multicast discovery disabled.
+
+Subscribe to `homebot/openvins/depth/v1`. Split at the first LF. The UTF-8
+JSON header contains `version` (1), `stream_id`, `seq`, `device_s`, `width`,
+`height`, `intrinsics` ([fx, fy, cx, cy] in pixels) and `imu_to_camera`
+(three rows of [R | t], translation in metres). Require positive bounded
+dimensions and exactly 4 × width × height remaining bytes. Read them as
+row-major little-endian float32 optical Z in metres. Invalid disparities
+produce NaN. Pixel (u, v) projects to ((u − cx) Z / fx, (v − cy) Z / fy, Z)
+in the rectified left camera, with X right, Y down and Z forward.
+
+Match poses by exact (stream_id, device_s) at left mid-exposure. Each topic
+counts independently. Bound pending samples and discard unmatched ones,
+including during estimator startup. Clear both on restart. A match says
+nothing about tracking quality.
+
+After sending each accepted stereo pair to the estimator, capture offers
+the original frames to one worker at least 300 ms between submissions.
+Busy workers skip frames. Shutdown waits for the last submission. At 15 Hz
+expect at most about three 640 × 400 images per second (about 3 MB/s).
+OpenCV rectifies both views using the measured stereo transform and rotates
+the IMU transform into the rectified left view. StereoSGBM searches 96
+disparities. The right projection supplies focal length times baseline in
+pixel metres. Dividing by positive disparity gives Z. Textureless surfaces
+and occlusions can still produce wrong matches.
+
+### Hardware-free checks
+
+From this directory with NumPy and OpenCV installed, run
+`python -B metric_depth_test.py` and `python -B pose_stream_test.py`.
+For replay, start an isolated Zenoh listener and subscribers on loopback.
+With NumPy and eclipse-zenoh 1.10.2 installed, run
+
+```sh
+python -B metric_depth.py --fixture --connect tcp/127.0.0.1:7447 --count 50 --interval 0.1
+```
+
+The synthetic camera starts 0.5 m above floor Z=0 and moves 2 cm per
+sample along +X until X=1 m. The wall stays at X=2 m. Each run has a
+fresh ID. For deterministic inputs, `fixture(stream_id, seq, device_s)`
+returns a pose dictionary and encoded depth bytes. This checks transport
+and geometry without measuring physical camera accuracy or capture rate.
