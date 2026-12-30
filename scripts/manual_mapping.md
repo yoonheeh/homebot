@@ -1,0 +1,62 @@
+# Watch a local map while driving manually
+
+Use a checkout containing the live depth (#99), grid (#100), viewer (#101)
+and launcher (#102) changes. Run commands from the checkout root.
+The launcher never starts manual control, opens the motor port or arms the robot.
+
+## Desktop replay
+
+Replay starts a private Zenoh router on a temporary loopback port.
+All three processes connect only to that router with discovery disabled. Use a desktop Python with a graphical Matplotlib backend.
+
+```sh
+uv run --no-project --with eclipse-zenoh==1.10.2 --with numpy --with matplotlib python scripts/manual_mapping.py
+```
+
+The launcher starts the real mapper and viewer, then publishes synthetic
+IMU poses and depth images at 10 Hz. It simulates a camera moving along a
+wall at Y = 2 m. Watch the observed area grow, the path extend toward +X
+and the IMU +X heading turn by about 23 degrees. After ten seconds the
+publisher pauses for two seconds. Expect stale data, then a fresh path and
+map from the origin. After the second pause the launcher closes both programs.
+Close the plot or press Ctrl+C to stop early. Replay skips the OAK and estimator.
+
+Run `python3 -B scripts/test_manual_mapping.py` for hardware-free checks of the
+commands, replay messages and child shutdown.
+
+## Supervised live run
+
+1. Obtain explicit approval and exclusive use of the Firefly and OAK before
+   deployment. Follow [OpenVINS setup](../third_party/open_vins/README.md#live-stereo-and-imu-on-firefly)
+   and put the arm64 `live` executable beside `third_party/open_vins/oak_live.py`
+   in the board checkout. Stop any other OAK streamer. Ensure the two hosts
+   can discover each other on a trusted network.
+2. Measure the floor Z in the local estimator frame in metres. For example,
+   if the IMU starts at Z = 0 and sits 0.4 m above level ground, use -0.4.
+   On the desktop, substitute the measured value.
+
+   ```sh
+   uv run --no-project --with eclipse-zenoh==1.10.2 --with numpy --with matplotlib python scripts/manual_mapping.py desktop --floor-m -0.4
+   ```
+
+3. On Firefly start one camera owner. The command prints the unique temporary
+   CSV path. Keep the camera still facing a textured scene until poses arrive.
+
+   ```sh
+   uv run --no-project --with eclipse-zenoh==1.10.2 --with depthai==3.13.0 --with opencv-python-headless --with numpy python scripts/manual_mapping.py firefly --seconds 60
+   ```
+
+4. Only with separate motion approval, use an independent terminal for
+   `bazel-bin/apps/manual_control/control --mode real` on the board after
+   building and deploying [control](../apps/manual_control/BUILD.bazel).
+   The operator must type `!` then Enter at the prompt. Use WASD only under
+   supervision. Press X to quit and disarm. Stopping mapping does **not**
+   stop the robot. Stop driving before checking stale data or restarting.
+5. Let the capture duration expire. Check that the desktop reports stale data.
+   Repeat capture and confirm the previous path and map clear. Close the plot
+   or use Ctrl+C on the desktop to stop both desktop processes.
+
+Physical checks still required include camera timing and calibration, network
+loss and latency, agreement with measured motion and obstacles, and independent
+manual stop. Initialization alone cannot confirm tracking. The heading belongs
+to the IMU until the chassis mount is measured. Each run has a new local frame.
