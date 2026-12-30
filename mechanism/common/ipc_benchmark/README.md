@@ -69,6 +69,108 @@ ipc_benchmark --transport zeromq --bytes 614400 --hz 10 --count 100 --cpu proces
   `json.loads` on success. The script saves failures and stops. Keep the file
   and use a new filename for a retry. SSH times are for ordering only.
 
+## Compare Zenoh with ZeroMQ on Firefly
+
+[All 27 Zenoh runs](results/zenoh.jsonl) delivered all 6,750 messages.
+[ZeroMQ IPC](results/zeromq.jsonl) had the lowest median wheel p50 (570 µs)
+and lowest median process CPU time for every workload. Enabling shared
+memory over Zenoh TCP reduced the median RGB p50 from 2729 to 1527 µs
+and depth p50 from 3806 to 1861 µs. The largest observed delays with
+that setting reached 40.8 ms for RGB and 54.0 ms for depth. The records
+do not identify which frame had the longest delay.
+
+All three rounds showed the same paths. With shared memory (SHM) disabled,
+all 2250 frames per mode used the selected Unix socket or TCP loopback.
+With SHM enabled over TCP, the peers negotiated SHM in all nine runs:
+
+| Workload | TCP payloads per run | SHM payloads per run | What arrived over TCP |
+|---|---:|---:|---|
+| Wheel | 500 | 0 | Every 41-byte message was below the threshold. |
+| RGB | 1 | 149 | Frame 0 only |
+| Depth | 1 | 99 | Frame 0 only |
+
+The first image in every run fell back to TCP. Zenoh can initialize the
+pool asynchronously on first use. The observations establish the fallback
+but do not establish its cause. No subsequent image fell back.
+
+Each cell shows the median of three run statistics with the minimum and
+maximum in parentheses, rounded to whole units. Latency and jitter are in
+µs. Max is the per-run maximum. CPU sums both processes in milliseconds.
+Throughput reflects the requested pacing. All loss fractions were zero.
+
+| Payload | Transport | p50 | p95 | p99 | Max | Jitter | B/s | Lost | CPU ms |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| wheel | ZeroMQ IPC | 570 (568–642) | 676 (617–688) | 690 (678–709) | 824 (765–898) | 27 (25–41) | 2054 (2054–2054) | 0 | 247 (229–282) |
+| wheel | Zenoh Unix | 748 (675–750) | 922 (901–936) | 1008 (990–1014) | 2275 (1724–2597) | 99 (91–130) | 2054 (2054–2054) | 0 | 408 (404–425) |
+| wheel | Zenoh TCP | 773 (765–775) | 978 (978–984) | 1058 (1043–1120) | 1152 (1150–1550) | 121 (120–132) | 2054 (2054–2054) | 0 | 402 (400–417) |
+| wheel | Zenoh TCP + SHM | 840 (764–856) | 1043 (960–1096) | 1130 (1058–1174) | 1205 (1196–1729) | 124 (121–149) | 2054 (2054–2054) | 0 | 501 (440–501) |
+| rgb | ZeroMQ IPC | 1874 (1711–2136) | 2101 (1863–2352) | 3091 (2340–3828) | 4062 (2815–4129) | 96 (89–117) | 5797317 (5797248–5797531) | 0 | 378 (355–433) |
+| rgb | Zenoh Unix | 2363 (2357–2376) | 3186 (3163–3195) | 3526 (3487–3829) | 3981 (3610–4378) | 371 (344–378) | 5797259 (5797020–5797423) | 0 | 622 (582–634) |
+| rgb | Zenoh TCP | 2729 (2663–2749) | 3228 (3198–3319) | 3606 (3366–3683) | 3973 (3931–4432) | 263 (245–284) | 5796994 (5796941–5797003) | 0 | 695 (686–700) |
+| rgb | Zenoh TCP + SHM | 1527 (1436–1686) | 2074 (1743–2314) | 3206 (2493–3424) | 32165 (30759–40847) | 533 (529–703) | 5797736 (5797472–5797741) | 0 | 412 (408–448) |
+| depth | ZeroMQ IPC | 2084 (2074–2374) | 2346 (2328–2439) | 3767 (3643–5304) | 4379 (4311–5681) | 119 (111–161) | 6204643 (6204426–6204752) | 0 | 341 (293–350) |
+| depth | Zenoh Unix | 3501 (3302–3615) | 4673 (4469–5033) | 5046 (4991–5902) | 5981 (5566–7989) | 504 (480–678) | 6203852 (6203685–6204237) | 0 | 633 (625–665) |
+| depth | Zenoh TCP | 3806 (3728–3987) | 4529 (4428–4562) | 4894 (4724–5689) | 6459 (4998–7329) | 313 (287–319) | 6203541 (6203346–6203929) | 0 | 711 (664–760) |
+| depth | Zenoh TCP + SHM | 1861 (1761–2291) | 2945 (2764–3132) | 7802 (4924–8132) | 30817 (26252–53974) | 754 (590–1161) | 6204776 (6204539–6204945) | 0 | 431 (407–466) |
+
+Both collectors target the reserved Firefly at `88.88.88.161`, recorded as
+`firefly` on aarch64. The Zenoh runs used revision `9a39db0` on December 30
+and the same runner and metrics code as the December 29 ZeroMQ runs.
+The Zenoh one-minute load average before each run ranged from 1.52 to 2.55.
+The earlier records lack load samples and a hardware serial number. The
+reservation and hostname identify the board, without independent serial
+confirmation. Different run dates, links, queues and measurement work
+limit what can be attributed to middleware alone.
+
+### Reproduce the Zenoh runs
+
+Use an exclusive, idle Firefly with no other Zenoh processes or segments,
+no production services and loopback port 27391 free. Use the same SSH setup
+as the ZeroMQ collector. From a clean checkout on the development machine:
+
+```bash
+p=mechanism/common/ipc_benchmark
+USE_BAZEL_VERSION=9.4.0 bazel build --jobs=1 --config=arm64 --nostamp --lockfile_mode=off //$p:all
+python3 -B "$p/run_zenoh.py" zenoh.jsonl
+```
+
+The Linux ARM64 build adds three values for `--transport`. Each of three
+rounds runs `zenoh_uds`, `zenoh_tcp`, then `zenoh_shm`, with wheel, RGB and
+depth separately in that order. The collector reuses the ZeroMQ cases,
+copies the binary into a private directory and verifies its SHA-256.
+It records the host, source revision, command, UTC times, load average,
+exit status and original output for each invocation. The first stderr line
+contains the receiver's path counts and the second has process CPU time.
+For manual SHM runs on an isolated board, run `ipc_benchmark --cleanup-zenoh-shm`
+after the pair exits. This invokes Zenoh's system-wide orphan check. The
+collector does this outside timing and checks for remaining Zenoh segments.
+
+Zenoh C 1.10.2 uses one listening peer and one publishing client on
+`homebot/benchmark/frames`. Multicast and gossip are off. Each session
+allows only its selected protocol. Unix uses a unique mode-0700 directory
+with `bench.sock`. Both TCP modes use `127.0.0.1:27391`. Only the last mode
+enables shared memory on both ends, with automatic transport optimization,
+a 16 MiB pool and a 4096-byte threshold. The subscriber queues up to 64
+samples and fails on overflow. The pinned C header defaults to dropping
+messages on congestion. Publisher reliability and internal queue sizes
+use library defaults, which were not independently measured. ZeroMQ settings are listed above.
+
+After subscription matching, the receiver records the live link with
+`z_info_links` and negotiation with `z_transport_is_shm`. It checks
+`z_bytes_as_loaned_shm` on each received payload before copying the header
+and data. With SHM negotiated, `socket_ids` lists zero-based frame IDs
+delivered as ordinary bytes. The sender always supplies an ordinary buffer.
+There is no explicit warm-up publication. These measurements include buffer
+allocation, copying, queueing and the per-frame path checks. The receiver
+still copies into the runner's payload even for shared memory. Neither
+dataset isolates instrumentation cost. No overhead was subtracted.
+
+To check every payload byte separately, stage `tests/zenoh_test.sh` and
+the ARM64 binary together in a private directory on Firefly. Run
+`bash zenoh_test.sh ./ipc_benchmark` there. This also checks a busy port,
+the live endpoints, path counts and cleanup. The timed runs omit the
+test's extra byte scan. See the raw records for all per-run statistics.
+
 ## Repeat Unix stream runs on a Firefly
 
 Reserve an idle Linux ARM64 board for exclusive use. Set BOARD to its SSH login
