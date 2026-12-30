@@ -8,7 +8,7 @@ from collections import deque
 from contextlib import ExitStack
 from dataclasses import dataclass
 from math import atan2, cos, degrees, hypot, isfinite, radians, sin
-from queue import SimpleQueue
+from threading import Lock
 from time import monotonic
 
 HEADER = "device_s,x_m,y_m,z_m,qx,qy,qz,qw,initialized".split(",")
@@ -25,7 +25,7 @@ class Pose:
     initialized: bool
 
 
-def pose(t, x, y, z, qx, qy, qz, qw, initialized):
+def pose(t, x, y, z, qx, qy, qz, qw, initialized, mount=None):
     if (
         not all(map(isfinite, (t, x, y, z, qx, qy, qz, qw)))
         or abs(hypot(qx, qy, qz, qw) - 1) > 1e-5
@@ -33,6 +33,24 @@ def pose(t, x, y, z, qx, qy, qz, qw, initialized):
         raise ValueError("Expected finite pose and unit quaternion")
     # First row of the JPL global-to-IMU matrix gives IMU +X in global axes.
     dx, dy = 1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy + qw * qz)
+    if mount:
+        # Rows of the global-to-IMU matrix are local directions of IMU axes.
+        def rotate(xi, yi, zi):
+            return (
+                xi * dx + yi * 2 * (qx * qy - qw * qz) + zi * 2 * (qx * qz + qw * qy),
+                xi * dy
+                + yi * (1 - 2 * (qx * qx + qz * qz))
+                + zi * 2 * (qy * qz - qw * qx),
+                xi * 2 * (qx * qz - qw * qy)
+                + yi * 2 * (qy * qz + qw * qx)
+                + zi * (1 - 2 * (qx * qx + qy * qy)),
+            )
+
+        tx, ty, tz = rotate(*mount[:3])
+        x, y, z = x + tx, y + ty, z + tz
+        dx, dy, _ = rotate(*mount[3:])
+    if not all(map(_coordinate, (x, y, z))):
+        raise ValueError("Position outside local plot range")
     heading = degrees(atan2(dy, dx)) if hypot(dx, dy) > 1e-6 else None
     return Pose(t, x, y, z, heading, initialized)
 
@@ -80,12 +98,39 @@ class Trail:
         self.current = p
 
 
-def draw(ax, trail, now, mode):
+def draw(ax, trail, now, mode, grid=None, frame="IMU"):
     ax.clear()
     ax.set(xlabel="Local X (m)", ylabel="Local Y (m)", aspect="equal")
-    ax.grid(color="#dae2e8")
+    ax.grid(color="#dae2e8", alpha=0.25 if grid else 1)
+    if grid:
+        from matplotlib.colors import ListedColormap
+        from matplotlib.patches import Patch
+
+        colors = ["#abb9cc", "#faf8ef", "#533548"]
+        ax.imshow(
+            grid.cells,
+            origin="lower",
+            extent=grid.extent,
+            interpolation="nearest",
+            cmap=ListedColormap(colors),
+            vmin=0,
+            vmax=2,
+        )
+        age = now - grid.received
+        state = "STALE" if age >= TIMEOUT else "Fresh"
+        mode += f"   |   Grid {state} {age:.2f} s"
+        ax.legend(
+            handles=[
+                Patch(color=c, label=l)
+                for c, l in zip(colors, ["Unknown", "Free", "Occupied"])
+            ],
+            loc="upper center",
+            bbox_to_anchor=(0.5, -0.15),
+            ncol=3,
+        )
+
     if trail.last is None:
-        ax.set_title(f"{mode}   |   Waiting for IMU poses")
+        ax.set_title(f"{mode}   |   Waiting for {frame} poses")
         return
     p = trail.current
     stale = trail.stale(now)
@@ -108,6 +153,9 @@ def draw(ax, trail, now, mode):
         ax.plot(*zip(*coords), color=color, linewidth=2, marker=".", markersize=2)
     # Keep a minimum metre-wide field so stationary noise stays small.
     xs, ys = zip(*[(v.x, v.y) for v in trail.points if v])
+    if grid and grid.bounds:
+        xs += grid.bounds[:2]
+        ys += grid.bounds[2:]
     radius = max(0.5, 0.65 * (max(xs) - min(xs)), 0.65 * (max(ys) - min(ys)))
     for values, set_bounds in [(xs, ax.set_xlim), (ys, ax.set_ylim)]:
         center = (min(values) + max(values)) / 2
@@ -125,19 +173,121 @@ def draw(ax, trail, now, mode):
             arrowprops=dict(arrowstyle="-|>", color=ink, lw=2, mutation_scale=16),
         )
     ax.set_xlabel(
-        f"Local X (m)    |    IMU +X heading {angle}\nDevice {p.t:.3f} s    ·    IMU XYZ ({p.x:.3f}, {p.y:.3f}, {p.z:.3f}) m"
+        f"Local X (m)    |    {frame} +X heading {angle}\nDevice {p.t:.3f} s    ·    {frame} XYZ ({p.x:.3f}, {p.y:.3f}, {p.z:.3f}) m"
     )
 
 
 KEY = "homebot/openvins/pose/v1"
 
 
+GRID_KEY = "homebot/openvins/grid/v1"
+MAX_CELLS = 4096**2
+HEADER_LIMIT = 4096
+
+
+@dataclass(frozen=True)
+class Grid:
+    stream: str
+    seq: int
+    t: float
+    received: float
+    extent: tuple
+    cells: object
+    bounds: tuple | None
+
+
+def _number(v):
+    return type(v) in (float, int) and isfinite(v)
+
+
+def _coordinate(v):
+    # Leave room for centering, padding and Matplotlib transforms.
+    return _number(v) and abs(v) <= 1e9
+
+
+def _envelope(m):
+    return (
+        type(m["version"]) is int
+        and m["version"] == 1
+        and re.fullmatch("[0-9a-f]{32}", m["stream_id"])
+        and type(m["seq"]) is int
+        and m["seq"] >= 0
+        and _number(m["device_s"])
+    )
+
+
+def _grid(now, payload):
+    import numpy as np
+
+    split = payload.index(b"\n", 0, HEADER_LIMIT + 1)
+    m = json.loads(payload[:split].decode("utf8"))
+    w, h, r = m["width"], m["height"], m["resolution_m"]
+    if not (
+        _envelope(m)
+        and type(w) is type(h) is int
+        and w > 0
+        and h > 0
+        and w * h <= MAX_CELLS
+        and len(payload) == split + 1 + w * h
+        and _number(r)
+        and r >= 1e-9
+        and isinstance(m["origin_xy_m"], list)
+    ):
+        raise ValueError
+    x, y = m["origin_xy_m"]
+    extent = (x, x + w * r, y, y + h * r)
+    if not all(map(_coordinate, extent)) or extent[1] <= x or extent[3] <= y:
+        raise ValueError
+    cells = np.frombuffer(payload, dtype=np.uint8, offset=split + 1).reshape(h, w)
+    if cells.max() > 2:
+        raise ValueError
+    # Keep the full image registered in metres. Zoom past large empty borders.
+    bounds = extent
+    if max(w, h) * r > 5:
+        cols = np.flatnonzero(cells.any(axis=0))
+        rows = np.flatnonzero(cells.any(axis=1))
+        bounds = None
+        if cols.size:
+            bounds = (
+                x + r * int(cols[0]),
+                x + r * (int(cols[-1]) + 1),
+                y + r * int(rows[0]),
+                y + r * (int(rows[-1]) + 1),
+            )
+    return Grid(m["stream_id"], m["seq"], m["device_s"], now, extent, cells, bounds)
+
+
 class Subscriber:
-    def __init__(self, trail):
+    def __init__(self, trail, mount=None):
         self.trail = trail
         self.stream = None
-        self.retired = set()
+        self.retired = deque(maxlen=1024)
+        self.mount = mount
+        self.grid = None
+        self.exposures = deque(maxlen=512)
+        self.pending = deque(maxlen=3)
         self.source = "waiting"
+
+    def receive_grid(self, now, payload):
+        try:
+            g = _grid(now, payload)
+        except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
+            return
+        if g.stream in self.retired:
+            return
+        self.pending.append(g)
+        self._match()
+
+    def _match(self):
+        for g in tuple(self.pending):
+            if g.stream in self.retired:
+                self.pending.remove(g)
+            elif g.stream == self.stream and g.t <= self.trail.current.t:
+                self.pending.remove(g)
+                if g.t in self.exposures and (
+                    self.grid is None or (g.seq > self.grid.seq and g.t > self.grid.t)
+                ):
+                    self.grid = g
 
     def receive(self, now, payload):
         try:
@@ -145,21 +295,20 @@ class Subscriber:
             stream, seq = m["stream_id"], m["seq"]
             xyz, q = m["position_m"], m["q_global_to_imu_jpl_xyzw"]
             if (
-                m["version"] != 1
+                not _envelope(m)
                 or m["frame"] != "openvins_local"
                 or m["child_frame"] != "imu"
                 or m["source"] not in ("live", "replay")
-                or not re.fullmatch("[0-9a-f]{32}", stream)
-                or type(seq) != int
-                or seq < 0
+                or not isinstance(xyz, list)
+                or not isinstance(q, list)
                 or type(m["initialized"]) != bool
                 or len(xyz) != 3
                 or len(q) != 4
                 or any(type(v) not in (float, int) for v in [m["device_s"], *xyz, *q])
             ):
                 return
-            p = pose(m["device_s"], *xyz, *q, m["initialized"])
-        except (KeyError, TypeError, ValueError, OverflowError):
+            p = pose(m["device_s"], *xyz, *q, m["initialized"], self.mount)
+        except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
             return
         if stream in self.retired:
             return
@@ -167,9 +316,45 @@ class Subscriber:
         if not restart and (seq <= self.seq or p.t <= self.trail.current.t):
             return
         if restart and self.stream is not None:
-            self.retired.add(self.stream)
+            self.retired.append(self.stream)
+        if restart or (self.trail.current.initialized and not p.initialized):
+            self.grid = None
+            self.exposures.clear()
+        self.exposures.append(p.t)
         self.trail.add(now, p, restart, not restart and seq != self.seq + 1)
         self.stream, self.seq, self.source = stream, seq, m["source"]
+        self._match()
+
+
+def _subscribe(stack, session, sub, mapping):
+    lock = Lock()
+    poses = deque(maxlen=512)
+    grids = deque(maxlen=3)
+
+    def listen(key, queue, limit):
+        def capture(sample):
+            if len(sample.payload) <= limit:
+                with lock:
+                    queue.append((monotonic(), bytes(sample.payload)))
+
+        stack.enter_context(session.declare_subscriber(key, capture))
+
+    listen(KEY, poses, 16384)
+    if mapping:
+        listen(GRID_KEY, grids, MAX_CELLS + HEADER_LIMIT + 1)
+
+    def drain():
+        with lock:
+            batch = list(poses)
+            maps = list(grids)
+            poses.clear()
+            grids.clear()
+        for item in batch:
+            sub.receive(*item)
+        for item in maps:
+            sub.receive_grid(*item)
+
+    return drain
 
 
 def main():
@@ -180,10 +365,33 @@ def main():
     source.add_argument("--csv", type=argparse.FileType("r"))
     source.add_argument("--zenoh", action="store_true")
     parser.add_argument("--connect", help="Zenoh endpoint, e.g. tcp/localhost:7447")
+    parser.add_argument(
+        "--map",
+        action="store_true",
+        help="show matching occupancy snapshots with --zenoh",
+    )
+    parser.add_argument(
+        "--mount",
+        type=float,
+        nargs=6,
+        metavar=("X", "Y", "Z", "FX", "FY", "FZ"),
+        help="measured chassis origin (m) and unit forward vector in IMU axes",
+    )
     args = parser.parse_args()
+    if args.map and not args.zenoh:
+        parser.error("--map requires --zenoh")
+    if args.mount and (
+        not args.map
+        or not all(map(_coordinate, args.mount))
+        or abs(hypot(*args.mount[3:]) - 1) > 1e-5
+    ):
+        parser.error(
+            "--mount requires --map, finite translation and unit forward vector"
+        )
+    frame = "Chassis" if args.mount else "IMU"
     trail = Trail()
     fig, ax = plt.subplots(figsize=(8, 7), layout="constrained")
-    fig.suptitle("OpenVINS   /   IMU trajectory", fontweight="bold")
+    fig.suptitle(f"OpenVINS   /   {frame} trajectory", fontweight="bold")
     with ExitStack() as stack:
         if args.csv:
             rows = replay(stack.enter_context(args.csv))
@@ -195,14 +403,12 @@ def main():
             config = zenoh.Config()
             if args.connect:
                 config.insert_json5("connect/endpoints", json.dumps([args.connect]))
+                if args.map:
+                    config.insert_json5("mode", '"client"')
+                    config.insert_json5("scouting/multicast/enabled", "false")
             session = stack.enter_context(zenoh.open(config))
-            inbox = SimpleQueue()
-            sub = Subscriber(trail)
-            stack.enter_context(
-                session.declare_subscriber(
-                    KEY, lambda sample: inbox.put((monotonic(), bytes(sample.payload)))
-                )
-            )
+            sub = Subscriber(trail, args.mount)
+            drain = _subscribe(stack, session, sub, args.map)
         while plt.fignum_exists(fig.number):
             if args.csv:
                 now = monotonic() - start
@@ -211,11 +417,12 @@ def main():
                     pending = next(rows, None)
                 mode = "CSV replay" if pending else "CSV ended"
             else:
-                while not inbox.empty():
-                    sub.receive(*inbox.get())
+                drain()
                 now = monotonic()
                 mode = f"Zenoh {sub.source}"
-            draw(ax, trail, now, mode)
+            if args.map and sub.grid is None:
+                mode += "   |   Waiting for matching grid"
+            draw(ax, trail, now, mode, sub.grid if args.map else None, frame)
             plt.pause(0.08)
 
 

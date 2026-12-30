@@ -15,3 +15,35 @@ Zenoh listens on `homebot/openvins/pose/v1` using discovery. To specify a peer, 
 Both axes use the same scale. The arrow shows the IMU +X axis projected onto local XY, counterclockwise from local +X. A vertical axis has no heading. Locating the chassis requires measured mounting geometry. The plot keeps up to 3,000 entries including gaps. Gray points precede visual initialization. Teal means OpenVINS has reported a full visual update at least once. Current tracking quality remains unknown.
 
 After 0.5 seconds without an accepted pose the last estimate stays visible as stale. Live age measures time since local receipt and cannot detect transport delay. Replay age uses scheduled sample times. A gap of at least 0.5 seconds in arrival or device time breaks the line. A return to uninitialized state clears the path.
+
+## Watch the local map grow
+
+From the checkout root, run this alongside the pose and grid publishers.
+
+```sh
+uv run --no-project --python 3.12 --with matplotlib --with eclipse-zenoh==1.10.2 python apps/pose_viewer/viewer.py --zenoh --map
+```
+
+Append `--connect tcp/127.0.0.1:7447` for a specific listener. In map mode this uses a Zenoh client with multicast disabled. Without an endpoint the viewer uses discovery.
+
+The IMU marker and trail use local metres. For chassis coordinates, measure the chassis origin and orientation relative to the IMU first. Append `--mount X Y Z FX FY FZ` with the origin in metres and the unit direction of chassis +X, both expressed in IMU axes. The viewer rotates both using the full IMU orientation before projecting onto XY. It never assumes a mount.
+
+The viewer pairs each `homebot/openvins/grid/v1` snapshot with an exact pose stream ID and device time. It keeps the latest matched grid while poses advance. Grid and pose ages measure local receipt separately and turn stale after 0.5 s. A new pose stream or loss of initialization clears the old map. A grid arriving first waits for its pose. The viewer remembers 512 pose times, three pending grids and 1,024 retired streams. Older unmatched data may be lost. Grid headers are limited to 4 KiB and bodies to 4096² cells. To keep plot calculations finite, coordinates must be within ±10⁹ m and cells at least 10⁻⁹ m wide.
+
+Each snapshot starts with a UTF-8 JSON header and a newline, then one byte per cell (0 unknown, 1 free, 2 occupied). The first row starts at the lower-left outer corner `origin_xy_m`. Columns increase X and rows increase Y by `resolution_m`.
+
+### Reproduce the turn and expansion without hardware
+
+Run from the checkout root with Python 3.12, Matplotlib and eclipse-zenoh 1.10.2. For an isolated shell use `uv run --no-project --isolated --python 3.12 --with matplotlib --with eclipse-zenoh==1.10.2 /bin/zsh -f`.
+
+```sh
+MPLBACKEND=Agg python apps/pose_viewer/test_map.py /tmp/homebot-map
+MPLBACKEND=Agg python apps/pose_viewer/replay_check.py
+python -m unittest discover -s apps/pose_viewer
+```
+
+Open map-0.png through map-3.png in /tmp/homebot-map in order. The IMU moves right, turns along local +Y and moves up. The grid expands left and down as well as right and up. The occupied cell at (−0.75, 0.75) stays fixed. The second command checks the live viewer with a private TCP publisher on loopback.
+
+![Final frame of the synthetic replay](map.png)
+
+For grids wider or taller than 5 m the plot fits known cells and the trail with a margin. If every cell is unknown it fits the trail alone. Blue-gray marks unknown cells and white marks space outside the snapshot.
