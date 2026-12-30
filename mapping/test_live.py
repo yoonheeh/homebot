@@ -204,11 +204,35 @@ class LiveTest(unittest.TestCase):
                 np.testing.assert_array_equal(m.cells, before)
                 clean = live.Mapper(0)
                 feed(clean, pair(4))
-                self.assertEqual(
-                    feed(m, pair(8, x=-3)[::-1], 2), feed(clean, pair(8, x=-3), 2)
-                )
-        mixed = feed(live.Mapper(0), pair(4, pixels=(0, np.nan, 2, -1, np.inf)))
-        self.assertEqual(mixed, feed(live.Mapper(0), pair(4)))
+                self.check_recovery(m, clean, 8)
+        mixed, clean = live.Mapper(0), live.Mapper(0)
+        for mapper in (mixed, clean):
+            self.assertTrue(feed(mapper, pair(4)))
+        result = feed(mixed, pair(5, x=3, pixels=(0, np.nan, 2, -1, np.inf)))
+        self.assertTrue(result)
+        self.assertEqual(result, feed(clean, pair(5, x=3)))
+        self.check_recovery(mixed, clean, 6)
+
+    def check_recovery(self, mapper, clean, t):
+        previous = mapper.cells.copy()
+        fresh = feed(mapper, pair(t, x=-3)[::-1], 2)
+        self.assertEqual(len(fresh), 1)
+        self.assertEqual(fresh[0][0]["device_s"], t)
+        self.assertIn((-30, 21), fresh[0][1][0])
+        self.assertIn((1, 21), fresh[0][1][0])
+        self.assertFalse(np.array_equal(previous, mapper.cells))
+        self.assertEqual(fresh, feed(clean, pair(t, x=-3), 2))
+
+    def test_discovery_settings(self):
+        default = live.config(None)
+        self.assertEqual(
+            default.get_json("listen/endpoints"),
+            zenoh.Config().get_json("listen/endpoints"),
+        )
+        self.assertEqual(default.get_json("connect/endpoints"), "[]")
+        client = live.config("tcp/127.0.0.1:7447")
+        self.assertEqual(client.get_json("mode"), '"client"')
+        self.assertEqual(client.get_json("scouting/multicast/enabled"), "false")
 
     def test_delay_and_capacity(self):
         for order in (1, -1):
@@ -222,13 +246,17 @@ class LiveTest(unittest.TestCase):
                 feed(clean, pair(4))
                 if delay < 1:
                     feed(clean, pair(5, x=3))
-                self.assertEqual(feed(m, pair(6, x=-3), 2), feed(clean, pair(6, x=-3)))
+                self.check_recovery(m, clean, 6)
             m = live.Mapper(0)
-            for i in range(100):
+            clean = live.Mapper(0)
+            for mapper in (m, clean):
+                self.assertTrue(feed(mapper, pair(4)))
+            for i in range(5, 105):
                 feed(m, [pair(i)[::order][0]])
                 self.assertLessEqual(len(m.pending), 16)
-            self.assertFalse(feed(m, [pair(0)[::order][1]]))
-            self.assertEqual(feed(m, pair(101)), feed(live.Mapper(0), pair(101)))
+            self.assertFalse(feed(m, [pair(5)[::order][1]]))
+            np.testing.assert_array_equal(m.cells, clean.cells)
+            self.check_recovery(m, clean, 106)
 
     def test_restart(self):
         m = live.Mapper(0)
@@ -237,7 +265,9 @@ class LiveTest(unittest.TestCase):
             first, last = pair(4, stream, x=i, pixels=(i + 1,))
             feed(m, [first])
             self.assertFalse(feed(m, old))
-            self.assertEqual(feed(m, [last]), feed(live.Mapper(0), [first, last]))
+            result = feed(m, [last])
+            self.assertTrue(result)
+            self.assertEqual(result, feed(live.Mapper(0), [first, last]))
             self.assertFalse(feed(m, old))
             self.assertTrue(feed(m, pair(5, stream, x=-i - 1)))
             feed(m, [pair(6, stream)[0], pair(7, stream)[1]])
