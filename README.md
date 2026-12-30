@@ -1,5 +1,21 @@
 # Homebot Workspace
 
+## Optional commit message template
+
+To show prompts for the summary, reason for the change and testing when
+`git commit` opens your editor, run these commands from the checkout root.
+Git removes the commented prompts when you save the message.
+
+```sh
+template="$(git rev-parse --path-format=absolute --git-common-dir)/homebot.gitmessage"
+cp .gitmessage.tmpl "$template" && git config --local commit.template "$template"
+```
+
+All linked worktrees share this setting. The copy stays available on older
+branches that lack `.gitmessage.tmpl`. Rerun the commands to refresh the copy
+after the template changes. To disable it for this repository, run
+`git config --local --unset commit.template`.
+
 ## Before pushing
 
 Commit your changes, then run this from the checkout root with Python 3.9+,
