@@ -47,3 +47,9 @@ cc_library(
         ":sample",
     ],
 ) for role in ["publisher", "subscriber"]]
+
+cc_binary(
+    name = "fixture_publisher",
+    srcs = ["fixture_publisher.cpp"],
+    deps = [":peer"],
+)
