@@ -11,3 +11,6 @@ pico_interface/build
 
 # Training dataset
 train/data_converter/data
+
+# Per-worktree Firefly SSH settings
+/config/firefly.ssh

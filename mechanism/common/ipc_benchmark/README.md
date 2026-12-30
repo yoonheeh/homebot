@@ -14,6 +14,15 @@ bazel run //mechanism/common/ipc_benchmark -- 384000 15 150
 bazel run //mechanism/common/ipc_benchmark -- 614400 10 100
 ```
 
+## Set up Firefly access
+
+All Firefly benchmarks use the same SSH settings as the board skill.
+From the repository root, if this worktree has no `config/firefly.ssh`, run
+`cp -n config/firefly.ssh.example config/firefly.ssh`. Replace the example
+host, login and key path in the ignored copy. Keep the private key outside
+the repository. Verify the board's host key before running either benchmark.
+Use `ssh -G -F config/firefly.ssh homebot-firefly` to inspect the settings offline.
+
 ## Collect separate ZeroMQ workloads on Firefly
 
 The [nine Firefly runs](results/zeromq.jsonl) at `a656bc4` delivered all 2,250
@@ -113,7 +122,7 @@ Throughput reflects the requested pacing. All loss fractions were zero.
 | depth | Zenoh TCP | 3806 (3728–3987) | 4529 (4428–4562) | 4894 (4724–5689) | 6459 (4998–7329) | 313 (287–319) | 6203541 (6203346–6203929) | 0 | 711 (664–760) |
 | depth | Zenoh TCP + SHM | 1861 (1761–2291) | 2945 (2764–3132) | 7802 (4924–8132) | 30817 (26252–53974) | 754 (590–1161) | 6204776 (6204539–6204945) | 0 | 431 (407–466) |
 
-Both collectors target the reserved Firefly at `88.88.88.161`, recorded as
+Both collectors target the reserved Firefly, recorded as
 `firefly` on aarch64. The Zenoh runs used revision `9a39db0` on December 30
 and the same runner and metrics code as the December 29 ZeroMQ runs.
 The Zenoh one-minute load average before each run ranged from 1.52 to 2.55.
@@ -173,10 +182,8 @@ test's extra byte scan. See the raw records for all per-run statistics.
 
 ## Repeat Unix stream runs on a Firefly
 
-Reserve an idle Linux ARM64 board for exclusive use. Set BOARD to its SSH login
-with a verified host key and key-based access. If SSH needs a specific key,
-set `FIREFLY_IDENTITY` to its private key path before running the commands.
-For example, use `export FIREFLY_IDENTITY="$HOME/.ssh/id_ed25519_firefly"`.
+Reserve an idle Linux ARM64 board for exclusive use. Follow
+[Set up Firefly access](#set-up-firefly-access) in this worktree.
 The board needs an existing `~/homebot` directory and an executable temporary directory. Run the following in Bash on the development machine.
 Each invocation appends four JSON objects to firefly.jsonl in the current directory.
 Run three times for twelve samples. Use a fresh output path for a new comparison.
@@ -184,11 +191,8 @@ Run three times for twelve samples. Use a fresh output path for a new comparison
 ```bash
 (
 set -e
-BOARD=firefly@88.88.88.161
-opts=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=5)
-if [[ -n "${FIREFLY_IDENTITY:-}" ]]; then
-  opts+=(-i "$FIREFLY_IDENTITY" -o IdentitiesOnly=yes)
-fi
+BOARD=homebot-firefly
+opts=(-F config/firefly.ssh)
 bazel build --lockfile_mode=off --config=arm64 //mechanism/common/ipc_benchmark
 ssh "${opts[@]}" "$BOARD" 'hostname && uname -m' >&2
 dir=$(ssh "${opts[@]}" "$BOARD" 'mktemp -d /tmp/ipc.XXXXXXXX')
