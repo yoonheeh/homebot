@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Installed in the shared Git hooks directory. Git runs this at the checkout root."""
+
+from pathlib import Path
+import subprocess
+import sys
+
+
+def main():
+    original = Path(__file__).with_name("pre-push.homebot-lfs")
+    if not original.is_file():
+        sys.exit(
+            "Missing saved Git LFS script. Restore pre-push.homebot-lfs before pushing."
+        )
+
+    refs = sys.stdin.buffer.read()
+    tips = set()
+    for line in refs.splitlines():
+        fields = line.split()
+        if len(fields) != 4:
+            sys.exit("Invalid Git pre-push input. Retry with git push.")
+        if fields[1].strip(b"0"):  # Deletions have no commit to check.
+            tips.add(fields[1])
+
+    if tips:
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"]).strip()
+        if tips != {head}:
+            sys.exit(
+                "Push blocked: check out each commit and push it separately as HEAD."
+            )
+        checker = Path("tools/check_push.py")
+        if not checker.is_file() or checker.is_symlink():
+            sys.exit(
+                "This checkout lacks tools/check_push.py. Update the branch before pushing."
+            )
+        committed = subprocess.run(
+            ["git", "show", "HEAD:tools/check_push.py"], stdout=subprocess.PIPE
+        )
+        if committed.returncode or committed.stdout != checker.read_bytes():
+            sys.exit("Commit or restore tools/check_push.py before pushing.")
+        result = subprocess.run(
+            [sys.executable, "tools/check_push.py"], stdin=subprocess.DEVNULL
+        )
+        if result.returncode:
+            sys.exit(
+                "Push blocked. Fix the errors and rerun python3 tools/check_push.py."
+            )
+        if subprocess.check_output(["git", "rev-parse", "HEAD"]).strip() != head:
+            sys.exit("HEAD changed during checks. Retry git push.")
+
+    result = subprocess.run([original, *sys.argv[1:]], input=refs)
+    if result.returncode:
+        print(
+            "Git LFS failed. Check git lfs logs last, fix the error and retry git push.",
+            file=sys.stderr,
+        )
+    return result.returncode
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, subprocess.CalledProcessError) as error:
+        sys.exit(f"Push blocked. Check Git and the saved LFS script: {error}")
