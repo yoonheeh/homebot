@@ -3,7 +3,7 @@
 Run python -m mapping.live --floor-m 0 with numpy and eclipse-zenoh 1.10.2.
 Depth is little-endian float32 optical Z in meters. Each grid starts with
 one JSON line, then uint8 rows from low to high Y (unknown 0, free 1, hit 2).
-A valid unseen stream ID starts a new run. UUIDs cannot identify delayed
+A usable pair from an unseen stream starts a new run. UUIDs cannot identify delayed
 runs that this mapper never saw, including those before mapper startup.
 Mapper restart clears cells and keeps the depth sequence in grid headers.
 Only pair samples received within one second. Restart the mapper after
@@ -140,6 +140,7 @@ class Mapper:
         self.retired = set()
         self.pending = {}
         self.last = {}
+        self.candidate = None
 
     def receive(self, key, raw, now):
         try:
@@ -153,27 +154,34 @@ class Mapper:
         ) as error:
             logger.warning("discarding invalid %s: %s", key, error)
             return None
+        if stream in self.retired:
+            return None
+        # Only one run may fill the pairing queue. Keep the current map and
+        # sequence history while a possible restart waits for its other half.
+        if self.candidate and now - self.candidate[1] > 1:
+            self.pending.clear()
+            self.candidate = None
+        if self.candidate and stream != self.candidate[0]:
+            return None
+        last = self.last
         if stream != self.stream:
-            if stream in self.retired:
-                return None
             if len(self.retired) >= 256:
                 logger.error("restart mapper: session limit reached")
                 return None
-            if self.stream:
-                self.retired.add(self.stream)
-            self.stream = stream
-            self.pending.clear()
-            self.last.clear()
-            self.cells.fill(0)
-            self.origin = None
-        if key in self.last:
-            previous, stamp = self.last[key]
+            if not self.candidate:
+                self.pending.clear()
+                self.candidate = (stream, now, {})
+            last = self.candidate[2]
+        if key in last:
+            previous, stamp = last[key]
             if seq <= previous or t <= stamp:
                 logger.warning("stale %s", key)
                 return None
             if seq != previous + 1:
                 logger.warning("%s gap of %d", key, seq - previous - 1)
-        self.last[key] = (seq, t)
+        last[key] = (seq, t)
+        if self.candidate:
+            self.candidate = (stream, now, last)
         for stamp, (topic, arrival, _) in list(self.pending.items()):
             if now - arrival > 1 or (topic != key and stamp < t):
                 logger.debug("expired or unmatched %s at %s", topic, stamp)
@@ -194,7 +202,16 @@ class Mapper:
     def integrate(self, t, imu, data):
         hits, free, _ = replay(data, {t: imu}, self.resolution, self.floor)
         if not hits:
+            if not self.pending:
+                self.candidate = None
             return None
+        if self.candidate:
+            if self.stream:
+                self.retired.add(self.stream)
+            self.stream, _, self.last = self.candidate
+            self.candidate = None
+            self.cells.fill(0)
+            self.origin = None
         side = len(self.cells)
         if self.origin is None:
             transform = data["imu_to_camera"]

@@ -328,3 +328,34 @@ class LiveTest(unittest.TestCase):
         clean = live.Mapper(0)
         feed(clean, pair(4))
         self.assertEqual(feed(m, pair(6, x=2)), feed(clean, pair(6, x=2)))
+
+    def test_unmatched_restart_preserves_cells(self):
+        for order in (1, -1):
+            for complete in (False, True):
+                m = live.Mapper(0)
+                feed(m, pair(4))
+                cells = m.cells.copy()
+                first, last = pair(4, B, x=2)[::order]
+                self.assertFalse(feed(m, [first], 0.1))
+                self.assertFalse(feed(m, pair(5), 0.5))
+                self.assertEqual(m.stream, A)
+                np.testing.assert_array_equal(m.cells, cells)
+                if complete:
+                    result = feed(m, [last], 0.9)
+                    self.assertTrue(result)
+                    self.assertEqual(result, feed(live.Mapper(0), [first, last]))
+                    self.assertFalse(feed(m, pair(6), 2))
+                else:
+                    clean = live.Mapper(0)
+                    feed(clean, pair(4))
+                    self.check_recovery(m, clean, 6)
+                    self.assertFalse(feed(m, [last], 2.1))
+                    np.testing.assert_array_equal(m.cells, clean.cells)
+
+    def test_ineligible_restart_preserves_cells(self):
+        m = live.Mapper(0)
+        feed(m, pair(4))
+        before = m.cells.copy()
+        self.assertFalse(feed(m, pair(5, B, pose={"position_m": [0, 0, 3]})))
+        np.testing.assert_array_equal(before, m.cells)
+        self.assertTrue(feed(m, pair(6)))
