@@ -1,0 +1,49 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+
+cc_library(
+    name = "sample",
+    hdrs = ["sample.h"],
+    deps = ["@nlohmann_json//:json"],
+)
+
+cc_test(
+    name = "sample_test",
+    srcs = ["sample_test.cpp"],
+    deps = [
+        ":sample",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_library(
+    name = "socket_path",
+    hdrs = ["socket_path.h"],
+)
+
+cc_test(
+    name = "socket_path_test",
+    srcs = ["socket_path_test.cpp"],
+    deps = [
+        ":socket_path",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_library(
+    name = "peer",
+    hdrs = ["peer.h"],
+    deps = [
+        ":socket_path",
+        "@nlohmann_json//:json",
+        "@zenoh_c_arm64//:zenohc",
+    ],
+)
+
+[cc_binary(
+    name = role,
+    srcs = [role + ".cpp"],
+    deps = [
+        ":peer",
+        ":sample",
+    ],
+) for role in ["publisher", "subscriber"]]
