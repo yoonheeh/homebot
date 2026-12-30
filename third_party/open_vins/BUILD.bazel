@@ -39,3 +39,20 @@ sh_test(
     args = ["$(location :simulation)"] + SIMULATION_ARGS,
     data = [":simulation"] + SIMULATION_DATA,
 )
+
+cc_binary(
+    name = "euroc",
+    srcs = ["euroc.cpp"],
+    args = ["$(location @open_vins//:config/euroc_mav/estimator_config.yaml)"],
+    data = [
+        "@open_vins//:config/euroc_mav/estimator_config.yaml",
+        "@open_vins//:config/euroc_mav/kalibr_imu_chain.yaml",
+        "@open_vins//:config/euroc_mav/kalibr_imucam_chain.yaml",
+    ],
+    tags = ["manual"],
+    deps = [
+        "@boost.filesystem",
+        "@open_vins//:ov_msckf",
+        "@opencv//:imgcodecs",
+    ],
+)
