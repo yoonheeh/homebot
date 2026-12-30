@@ -1,0 +1,15 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+
+sh_binary(
+    name = "homebot",
+    srcs = ["deploy.sh"],
+    data = [
+        "activate.sh",
+        "systemd/homebot.target",
+        "//apps/manual_control:oakd_streamer",
+        "//mechanism/perception/stream:config",
+        "//mechanism/perception/stream:test_vision_pipeline.py",
+        "//third_party/depthai:runtime",
+    ] + glob(["systemd/homebot-*.service"]),
+    visibility = ["//visibility:public"],
+)

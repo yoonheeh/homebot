@@ -14,6 +14,7 @@ extern std::atomic<bool> quitEvent;
 
 class BaseStreamer {
  protected:
+  std::atomic<uint64_t> frames_{0};
   zmq::socket_t publisher_;
   std::string endpoint_;
 
@@ -26,6 +27,8 @@ class BaseStreamer {
     publisher_.bind(endpoint_);
     std::cout << "ZeroMQ Publisher bound to " << endpoint_ << std::endl;
   }
+
+  uint64_t publishedFrames() const { return frames_.load(); }
 
   virtual ~BaseStreamer() { stop(); }
 

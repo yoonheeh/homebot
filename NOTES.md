@@ -71,22 +71,12 @@ and visualization. We need a build/dependency story for both languages.
 
 ### Elegoo Smart Robot Car V4
 - Arduino Uno (motor/sensor control)
-- ESP32-CAM (WiFi + camera stream)
-- Communication: USB Serial + WiFi
+- Communication: USB Serial
 
-## ESP32-CAM Configuration
-- **Mode**: WiFi Access Point (AP)
-- **SSID**: `ELEGOO-XXXXXXXX` (MAC-based)
-- **Password**: `12341234` (customized)
-- **IP**: `192.168.4.1`
-- **Stream URL**: `http://192.168.4.1:81/stream`
-- **Snapshot URL**: `http://192.168.4.1/capture`
-
-## Scripts
-
-### Stream Viewer
-- `scripts/stream-simple.py` - Basic ESP32-CAM stream viewer
-- `scripts/stream-yolo.py` - YOLO inference on ESP32-CAM stream
+### OAK-D Lite
+- Connect the camera to the Firefly over USB.
+- `//apps/manual_control:oakd_streamer` publishes RGB and stereo disparity using
+  `mechanism/perception/stream/vision_config.json`. See [deployment](deploy/README.md).
 
 ## Dependencies
 
