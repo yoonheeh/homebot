@@ -9,7 +9,7 @@ Git and Bazel on your PATH. Fetch first if your local `origin/main` is stale.
 python3 tools/check_push.py
 ```
 
-This is a manual check. It prints the commit it checked and stops at the
+The command prints the commit it checked and stops at the
 first failure. Commit or stash uncommitted work, including untracked files,
 before running it. If the base is missing, run `git fetch origin main`.
 
@@ -25,6 +25,42 @@ On an Apple Silicon Mac with Bazel 9.4.0, three warm-cache runs took
 tests and the application build. To measure locally, run the command once,
 then run `time python3 tools/check_push.py` three times without changing
 files. The first build can take several minutes.
+
+### Run checks automatically on push
+
+In a trusted clone with Git LFS installed, run this once from the checkout root:
+
+```sh
+python3 tools/install_pre_push.py install
+```
+
+This affects **all linked worktrees in this clone**. Coordinate with anyone
+pushing from them first. The installer requires the standard executable Git
+LFS `pre-push` script. If it is missing, set up Git LFS with
+`git lfs install --local` first. The installer refuses custom hooks and
+`core.hooksPath` settings. It saves the original as `pre-push.homebot-lfs`
+beside the installed script and leaves other hooks and Git settings alone.
+
+On `git push`, Git runs the check above once in the pushing worktree.
+Each update must point directly to the checked-out commit. Check out and
+push different commits separately. Annotated tags point to tag objects and
+are rejected. Deletions alone skip the checks. After checks pass, the saved
+Git LFS script receives the original arguments and all ref lines. Either
+failure stops the push. Branches without `tools/check_push.py` must be
+updated before pushing with checks enabled.
+
+To restore Git LFS alone from a checkout containing the installer, run:
+
+```sh
+python3 tools/install_pre_push.py remove
+```
+
+The installed script is a copy. Remove it before changing versions or
+reinstalling Git LFS, then install it again. If removal reports a modified
+script, inspect both files in `git rev-parse --git-path hooks` before
+replacing anything.
+
+## Workspace overview
 
 This repository is the central workspace for the **Homebot** robotics platform. It contains:
 1. **Host C++ Code:** High-level robot algorithms, state estimators, and native drivers (including the pico_interface package), built and managed using **Bazel**.
