@@ -1,0 +1,284 @@
+import json
+import queue
+import socket
+import time
+import unittest
+from pathlib import Path
+
+import numpy as np
+import zenoh
+
+from mapping import live
+from mapping.example import scene
+from mapping.grid import read_poses, replay
+
+A, B, C = ("a" * 32, "b" * 32, "c" * 32)
+
+
+def pair(t, stream=A, *, x=0.125, y=0, pixels=(2,), seq=None, pose=None, depth=None):
+    common = {
+        "version": 1,
+        "stream_id": stream,
+        "seq": int(t) if seq is None else seq,
+        "device_s": float(t),
+    }
+    p = dict(
+        common,
+        frame="openvins_local",
+        child_frame="imu",
+        source="replay",
+        tracking="unknown",
+        initialized=True,
+        position_m=[x, y, 0.5],
+        q_global_to_imu_jpl_xyzw=[0, 0, 0, 1],
+    )
+    d = dict(
+        common,
+        width=len(pixels),
+        height=1,
+        intrinsics=[4, 4, len(pixels) // 2, 0],
+        imu_to_camera=scene()["imu_to_camera"].tolist(),
+    )
+    p.update(pose or {})
+    d.update(depth or {})
+    return [
+        (live.POSE, json.dumps(p).encode()),
+        (
+            live.DEPTH,
+            json.dumps(d).encode() + b"\n" + np.array(pixels, "<f4").tobytes(),
+        ),
+    ]
+
+
+def decode(payload):
+    head, body = payload.split(b"\n", 1)
+    h = json.loads(head)
+    cells = np.frombuffer(body, np.uint8).reshape(h["height"], h["width"])
+    np.testing.assert_array_less(cells, 3)
+    origin = np.rint(np.array(h["origin_xy_m"]) / h["resolution_m"]).astype(int)
+    return h, tuple(
+        {tuple(cell) for cell in np.argwhere(cells.T == v) + origin} for v in (2, 1)
+    )
+
+
+def feed(mapper, messages, now=0):
+    return [
+        decode(out)
+        for key, raw in messages
+        if (out := mapper.receive(key, raw, now)) is not None
+    ]
+
+
+class LiveTest(unittest.TestCase):
+    def test_received_wall(self):
+        config = zenoh.Config()
+        config.insert_json5("scouting/multicast/enabled", "false")
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            endpoint = f"tcp/127.0.0.1:{sock.getsockname()[1]}"
+        config.insert_json5("listen/endpoints", json.dumps([endpoint]))
+        poses = read_poses(Path(__file__).with_name("poses.csv"))
+        with zenoh.open(config) as peer:
+            received = queue.Queue()
+            with (
+                peer.declare_subscriber(
+                    live.GRID, lambda sample: received.put(bytes(sample.payload))
+                ),
+                zenoh.open(live.config(endpoint)) as client,
+                live.subscribe(client, live.Mapper(0, 0.25)),
+            ):
+                for key in (live.POSE, live.DEPTH):
+                    deadline = time.monotonic() + 5
+                    pub = peer.declare_publisher(key)
+                    while not pub.matching_status.matching:
+                        self.assertLess(time.monotonic(), deadline)
+                        time.sleep(0.02)
+                for masked, stream in enumerate((A, B)):
+                    data = scene()
+                    if masked:
+                        data["depth_m"][:, :, -1] = np.nan
+                    for i, t in enumerate((4, 5)):
+                        for key, raw in pair(
+                            t, stream, y=i, pixels=data["depth_m"][i, 0]
+                        ):
+                            peer.put(key, raw)
+                        h, cells = decode(received.get(timeout=5))
+                        self.assertEqual(
+                            (
+                                h["version"],
+                                h["stream_id"],
+                                h["seq"],
+                                h["device_s"],
+                                h["resolution_m"],
+                            ),
+                            (1, stream, int(t), t, 0.25),
+                        )
+                        self.assertEqual(
+                            cells,
+                            replay(
+                                data,
+                                {k: v for k, v in poses.items() if k <= t},
+                                0.25,
+                                0,
+                            )[:2],
+                        )
+                        self.assertEqual((8, 8) in cells[0], not masked)
+                        if not masked:
+                            self.assertEqual(len(cells[0]), (9, 13)[i])
+
+    def test_bounds(self):
+        mapper = live.Mapper(0)
+        history = set()
+        for t, (ix, iy) in enumerate(
+            [
+                (0, 1),
+                (-100, 0),
+                (99, 0),
+                (0, -100),
+                (0, 99),
+                (-101, 0),
+                (100, 0),
+                (0, -101),
+                (0, 100),
+                (-500, 0),
+                (500, 0),
+                (0, -500),
+                (0, 500),
+                (1, 1),
+            ]
+        ):
+            result = feed(
+                mapper,
+                pair(t, x=ix * 0.1 + 0.05, y=iy * 0.1 + 0.05 - 0.225, pixels=(0.1,)),
+            )
+            if -100 <= ix < 100 and -100 <= iy < 100:
+                history.add((ix, iy))
+                self.assertTrue(result)
+            for h, (hits, free) in result:
+                self.assertEqual(
+                    (h["width"], h["height"], h["origin_xy_m"]), (200, 200, [-10, -10])
+                )
+                self.assertEqual(hits, history)
+            self.assertEqual(mapper.cells.nbytes, 40000)
+
+    def test_faults_and_recovery(self):
+        p, d = pair(5, x=3)
+        cases = [
+            [p],
+            [d],
+            [],
+            [p, pair(np.nextafter(5.0, 6.0), x=3)[1]],
+            pair(4, x=3),
+            pair(3, x=3),
+            [(live.POSE, b"{"), (live.DEPTH, b"oops")],
+            [p, pair(5, x=3, seq=3)[1]],
+            [p, pair(6)[1]],
+            [d, pair(6)[0]],
+        ]
+        for change in (
+            {"initialized": False},
+            {"initialized": 1},
+            {"position_m": [np.nan, 0, 0]},
+            {"q_global_to_imu_jpl_xyzw": [1] * 4},
+        ):
+            cases.append(pair(5, x=3, pose=change))
+        for change in (
+            {"units": "mm"},
+            {"encoding": "disparity"},
+            {"intrinsics": None},
+            {"imu_to_camera": [[0] * 4] * 3},
+            {"width": 10**9},
+            {"width": True},
+        ):
+            cases.append(pair(5, x=3, depth=change))
+        for invalid in (0, -1, np.nan, np.inf):
+            cases.append(pair(5, x=3, pixels=(invalid,)))
+        for i, case in enumerate(cases):
+            with self.subTest(i=i):
+                m = live.Mapper(0)
+                feed(m, pair(4))
+                before = m.cells.copy()
+                self.assertFalse(feed(m, case))
+                np.testing.assert_array_equal(m.cells, before)
+                clean = live.Mapper(0)
+                feed(clean, pair(4))
+                self.assertEqual(
+                    feed(m, pair(8, x=-3)[::-1], 2), feed(clean, pair(8, x=-3), 2)
+                )
+        mixed = feed(live.Mapper(0), pair(4, pixels=(0, np.nan, 2, -1, np.inf)))
+        self.assertEqual(mixed, feed(live.Mapper(0), pair(4)))
+
+    def test_delay_and_capacity(self):
+        for order in (1, -1):
+            for delay in (0.999, 1.001):
+                m = live.Mapper(0)
+                feed(m, pair(4))
+                first, last = pair(5, x=3)[::order]
+                feed(m, [first])
+                self.assertEqual(bool(feed(m, [last], delay)), delay < 1)
+                clean = live.Mapper(0)
+                feed(clean, pair(4))
+                if delay < 1:
+                    feed(clean, pair(5, x=3))
+                self.assertEqual(feed(m, pair(6, x=-3), 2), feed(clean, pair(6, x=-3)))
+            m = live.Mapper(0)
+            for i in range(100):
+                feed(m, [pair(i)[::order][0]])
+                self.assertLessEqual(len(m.pending), 16)
+            self.assertFalse(feed(m, [pair(0)[::order][1]]))
+            self.assertEqual(feed(m, pair(101)), feed(live.Mapper(0), pair(101)))
+
+    def test_restart(self):
+        m = live.Mapper(0)
+        old = []
+        for i, stream in enumerate((A, B, C)):
+            first, last = pair(4, stream, x=i, pixels=(i + 1,))
+            feed(m, [first])
+            self.assertFalse(feed(m, old))
+            self.assertEqual(feed(m, [last]), feed(live.Mapper(0), [first, last]))
+            self.assertFalse(feed(m, old))
+            self.assertTrue(feed(m, pair(5, stream, x=-i - 1)))
+            feed(m, [pair(6, stream)[0], pair(7, stream)[1]])
+            old.extend(pair(4, stream) + pair(8, stream) + pair(9, stream))
+
+    def test_cross_run_and_interleaved_times(self):
+        m = live.Mapper(0)
+        feed(m, pair(4))
+        a, b = pair(5), pair(5, B, x=3)
+        self.assertFalse(feed(m, [a[0], b[1], a[0]]))
+        self.assertEqual(feed(m, [b[0]]), feed(live.Mapper(0), b))
+        for order in (1, -1):
+            m = live.Mapper(0)
+            first, second = pair(4)[::order], pair(5, x=3)[::order]
+            results = feed(m, [first[0], second[0], first[1], second[1]])
+            self.assertEqual(results, feed(live.Mapper(0), pair(4) + pair(5, x=3)))
+
+    def test_large_image_and_missing_geometry(self):
+        p, d = pair(4)
+        header, body = d[1].split(b"\n", 1)
+        h = json.loads(header)
+        for key in ("intrinsics", "imu_to_camera"):
+            invalid = h.copy()
+            del invalid[key]
+            m = live.Mapper(0)
+            self.assertFalse(
+                feed(m, [p, (live.DEPTH, json.dumps(invalid).encode() + b"\n" + body)])
+            )
+            self.assertEqual(feed(m, [d]), feed(live.Mapper(0), [p, d]))
+        h.update(width=640, height=400, intrinsics=[400, 400, 320, 200])
+        image = np.full((400, 640), 2, "<f4")
+        msg = (live.DEPTH, json.dumps(h).encode() + b"\n" + image.tobytes())
+        self.assertLessEqual(live.parse(*msg)[3]["depth_m"].size, 2048)
+        self.assertTrue(feed(live.Mapper(0), [p, msg]))
+
+    def test_mapper_restart_uses_depth_sequence(self):
+        previous = feed(live.Mapper(0), pair(4, seq=80))[0]
+        pose, depth = pair(5, x=2, seq=85)
+        pose = pair(5, x=2, seq=400)[0]
+        next_pose = pair(6, x=3, seq=401)[0]
+        next_depth = pair(6, x=3, seq=86)[1]
+        current, following = feed(live.Mapper(0), [depth, next_depth, pose, next_pose])
+        self.assertEqual(
+            [h["seq"] for h, _ in (previous, current, following)], [80, 85, 86]
+        )
+        self.assertTrue(previous[1][0].isdisjoint(current[1][0]))

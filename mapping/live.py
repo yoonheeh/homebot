@@ -1,0 +1,279 @@
+"""Publish a fixed 20 m square local grid centered near the first camera.
+
+Run python -m mapping.live --floor-m 0 with numpy and eclipse-zenoh 1.10.2.
+Depth is little-endian float32 optical Z in meters. Each grid starts with
+one JSON line, then uint8 rows from low to high Y (unknown 0, free 1, hit 2).
+Mapper restart clears cells and keeps the depth sequence in grid headers.
+Only pair samples received within one second. Restart the mapper after
+256 publisher restarts. Initialization alone does not establish tracking.
+"""
+
+import argparse
+import json
+import logging
+import math
+import queue
+import re
+import threading
+import time
+from contextlib import contextmanager
+
+import numpy as np
+import zenoh
+
+from mapping.grid import replay
+
+logger = logging.getLogger(__name__)
+POSE = "homebot/openvins/pose/v1"
+DEPTH = "homebot/openvins/depth/v1"
+GRID = "homebot/openvins/grid/v1"
+HEADER = 8192
+LIMIT = {POSE: HEADER, DEPTH: HEADER + 1 + 640 * 400 * 4}
+
+
+def number(x):
+    return type(x) in (int, float) and math.isfinite(x)
+
+
+def vector(values, n):
+    if not isinstance(values, list) or len(values) != n or not all(map(number, values)):
+        raise ValueError("invalid vector")
+    return np.array(values, float)
+
+
+def pose(h):
+    if (
+        h["frame"] != "openvins_local"
+        or h["child_frame"] != "imu"
+        or h["initialized"] is not True
+    ):
+        raise ValueError("wrong frames or uninitialized pose")
+    p = vector(h["position_m"], 3)
+    q = vector(h["q_global_to_imu_jpl_xyzw"], 4)
+    norm = math.hypot(*q)
+    if abs(norm - 1) > 1e-5 or max(abs(p)) > 1e6:
+        raise ValueError("invalid pose")
+    x, y, z, w = q / norm
+    cross = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
+    return p, np.eye(3) + 2 * (w * cross + cross @ cross)
+
+
+def depth(h, body):
+    width, height = h["width"], h["height"]
+    if (
+        type(width) != int
+        or type(height) != int
+        or not 0 < width <= 640
+        or not 0 < height <= 400
+        or len(body) != width * height * 4
+        or h.get("units", "m") != "m"
+        or h.get("encoding", "z") != "z"
+    ):
+        raise ValueError("invalid metric depth dimensions, units or body")
+    k = vector(h["intrinsics"], 4)
+    rows = h["imu_to_camera"]
+    if not isinstance(rows, list) or len(rows) != 3:
+        raise ValueError("missing transform")
+    transform = np.array([vector(row, 4) for row in rows])
+    r = transform[:, :3]
+    if (
+        not np.allclose(r.T @ r, np.eye(3), atol=1e-4)
+        or np.linalg.det(r) <= 0
+        or max(abs(transform[:, 3])) > 10
+        or min(k[:2]) <= 0
+        or max(abs(k)) > 1e6
+    ):
+        raise ValueError("invalid calibration")
+    # Bound ray lengths even with extreme intrinsics.
+    if any(
+        max(abs(c), abs(n - 1 - c)) / f > 4
+        for n, c, f in zip((width, height), k[2:], k[:2])
+    ):
+        raise ValueError("unsupported field of view")
+    image = np.frombuffer(body, "<f4").reshape(height, width)
+    step = math.ceil(math.sqrt(image.size / 2048))
+    return {
+        "seq": h["seq"],
+        "device_s": np.array([h["device_s"]]),
+        "depth_m": image[None, ::step, ::step],
+        "intrinsics": k / step,
+        "imu_to_camera": transform,
+    }
+
+
+def parse(key, raw):
+    if len(raw) > LIMIT[key]:
+        raise ValueError("oversize sample")
+    header, sep, body = raw.partition(b"\n") if key == DEPTH else (raw, None, None)
+    if len(header) > HEADER or (key == DEPTH and not sep):
+        raise ValueError("invalid header")
+    h = json.loads(header.decode())
+    if (
+        not isinstance(h, dict)
+        or type(h["version"]) != int
+        or h["version"] != 1
+        or not re.fullmatch("[0-9a-f]{32}", h["stream_id"])
+    ):
+        raise ValueError("invalid version or stream")
+    seq, t = h["seq"], h["device_s"]
+    if type(seq) != int or seq < 0 or not number(t) or t < 0:
+        raise ValueError("invalid sequence or timestamp")
+    return h["stream_id"], seq, t, pose(h) if key == POSE else depth(h, body)
+
+
+class Mapper:
+    def __init__(self, floor, resolution=0.1):
+        if not number(floor) or resolution not in (0.1, 0.25):
+            raise ValueError("expected finite floor and supported resolution")
+        self.floor = floor
+        self.resolution = resolution
+        side = round(20 / resolution)
+        self.cells = np.zeros((side, side), np.uint8)
+        self.stream = None
+        self.retired = set()
+        self.pending = {}
+        self.last = {}
+
+    def receive(self, key, raw, now):
+        try:
+            stream, seq, t, value = parse(key, raw)
+        except (
+            ValueError,
+            KeyError,
+            TypeError,
+            OverflowError,
+            RecursionError,
+        ) as error:
+            logger.warning("discarding invalid %s: %s", key, error)
+            return None
+        if stream != self.stream:
+            if stream in self.retired:
+                return None
+            if len(self.retired) >= 256:
+                logger.error("restart mapper: session limit reached")
+                return None
+            if self.stream:
+                self.retired.add(self.stream)
+            self.stream = stream
+            self.pending.clear()
+            self.last.clear()
+            self.cells.fill(0)
+            self.origin = None
+        if key in self.last:
+            previous, stamp = self.last[key]
+            if seq <= previous or t <= stamp:
+                logger.warning("stale %s", key)
+                return None
+            if seq != previous + 1:
+                logger.warning("%s gap of %d", key, seq - previous - 1)
+        self.last[key] = (seq, t)
+        for stamp, (topic, arrival, _) in list(self.pending.items()):
+            if now - arrival > 1 or (topic != key and stamp < t):
+                logger.debug("expired or unmatched %s at %s", topic, stamp)
+                del self.pending[stamp]
+        match = self.pending.pop(t, None)
+        if match is None:
+            if len(self.pending) >= 16:
+                logger.warning("dropping oldest unmatched sample")
+                del self.pending[next(iter(self.pending))]
+            self.pending[t] = (key, now, value)
+            return None
+        return (
+            self.integrate(t, value, match[2])
+            if key == POSE
+            else self.integrate(t, match[2], value)
+        )
+
+    def integrate(self, t, imu, data):
+        hits, free, _ = replay(data, {t: imu}, self.resolution, self.floor)
+        if not hits:
+            return None
+        side = len(self.cells)
+        if self.origin is None:
+            transform = data["imu_to_camera"]
+            center = imu[0] - imu[1] @ transform[:, :3].T @ transform[:, 3]
+            self.origin = np.floor(center[:2] / self.resolution).astype(int) - side // 2
+        for label, points in ((1, free), (2, hits)):
+            if points:
+                xy = np.array(list(points)) - self.origin
+                x, y = xy[((xy >= 0) & (xy < side)).all(axis=1)].T
+                self.cells[y, x] = np.maximum(self.cells[y, x], label)
+        h = {
+            "version": 1,
+            "stream_id": self.stream,
+            "seq": data["seq"],
+            "device_s": t,
+            "width": side,
+            "height": side,
+            "resolution_m": self.resolution,
+            "origin_xy_m": (self.origin * self.resolution).tolist(),
+        }
+        return (
+            json.dumps(h, separators=(",", ":")).encode() + b"\n" + self.cells.tobytes()
+        )
+
+
+def config(endpoint):
+    c = zenoh.Config()
+    if endpoint:
+        c.insert_json5("mode", '"client"')
+        c.insert_json5("scouting/multicast/enabled", "false")
+        c.insert_json5("connect/endpoints", json.dumps([endpoint]))
+    return c
+
+
+@contextmanager
+def subscribe(session, mapper):
+    inbox = queue.Queue(16)
+
+    def accept(sample):
+        key = str(sample.key_expr)
+        if len(sample.payload) > LIMIT[key]:
+            logger.warning("oversize %s", key)
+            return
+        try:
+            inbox.put_nowait((key, bytes(sample.payload), time.monotonic()))
+        except queue.Full:
+            logger.warning("mapper queue full")
+
+    def run():
+        while (item := inbox.get()) is not None:
+            if time.monotonic() - item[2] <= 1:
+                snapshot = mapper.receive(*item)
+                if snapshot:
+                    session.put(GRID, snapshot)
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    try:
+        with (
+            session.declare_subscriber(POSE, accept),
+            session.declare_subscriber(DEPTH, accept),
+        ):
+            yield
+    finally:
+        inbox.put(None)
+        worker.join()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--floor-m", required=True, type=float)
+    parser.add_argument("--resolution", type=float, choices=(0.1, 0.25), default=0.1)
+    parser.add_argument("--connect")
+    args = parser.parse_args()
+    if not math.isfinite(args.floor_m):
+        parser.error("floor must be finite")
+    with (
+        zenoh.open(config(args.connect)) as session,
+        subscribe(session, Mapper(args.floor_m, args.resolution)),
+    ):
+        print("listening", flush=True)
+        try:
+            threading.Event().wait()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()
