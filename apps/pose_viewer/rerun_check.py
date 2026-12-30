@@ -10,9 +10,13 @@ from test_map import grid, message, sample
 from native_view import NativeView, _cloud
 
 
-def check(path):
+def check(path, current_only=False):
     s = Subscriber(Trail(), mapping=True)
-    view = NativeView("IMU", True, path)
+    view = (
+        NativeView("IMU", True, path)
+        if current_only
+        else NativeView("IMU", True, path, trail=True)
+    )
     try:
         view.update(s, 0)
         metadata = sample(
@@ -53,4 +57,4 @@ def check(path):
 
 
 if __name__ == "__main__":
-    check(sys.argv[1])
+    check(sys.argv[1], "--current-only" in sys.argv[2:])

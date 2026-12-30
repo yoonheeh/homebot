@@ -58,7 +58,9 @@ uv run --no-project --python 3.12 --with rerun-sdk==0.47.0 --with eclipse-zenoh=
 
 Omit `--depth` to skip the camera panels. Use the same `--connect` and measured `--mount` options as above. Press Ctrl-C in the terminal to stop the subscriber.
 
-The 3D view draws the grid on local Z = 0 as a reference plane. It shows the estimated XYZ trajectory in metres and a 35 cm arrow along projected +X. The plane does not measure floor height. For large grids the texture includes two cells of padding around known cells where available. The status panel reports initialization, heading, reset count and independent receipt ages.
+The 3D view draws the grid on local Z = 0 as a reference plane. By default it shows only the latest estimated pose, without smoothing. The IMU marker has 35 cm axes (+X red, +Y green, +Z blue) rotated by the full OpenVINS quaternion. With `--mount`, the measured origin and forward direction determine only the chassis +X axis. Add `--trail` to include the XYZ trajectory in metres.
+
+The separate top-down panel shows local +X to the right and +Y up. It labels the current position with the grid freshness and cell size. A stale grid turns the marker orange. The arrow shows the horizontal projection of +X and disappears when it is vertical. The plane does not measure floor height. For large grids the texture includes two cells of padding around known cells where available. The status panel reports initialization, heading, reset count and independent receipt ages.
 
 With `--depth`, the viewer matches `homebot/openvins/depth/v1` to the pose stream and exposure time. The image shows optical depth in metres. The separate cloud uses the camera intrinsics to project positive, finite samples into camera coordinates (+X right, +Y down, +Z forward). It samples at most 256 rows and columns. Points are not accumulated in the local map.
 

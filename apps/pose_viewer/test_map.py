@@ -255,3 +255,24 @@ if __name__ == "__main__":
             ax.lines[1].get_xydata().tolist(),
             ax.texts[0].xy,
         )
+
+
+class OrientationTest(unittest.TestCase):
+    def test_full_orientation(self):
+        import numpy as np
+
+        s = Subscriber(Trail(), mapping=True)
+        for i, (q, axes) in enumerate(
+            [
+                ([0, 0, 0, 1], np.eye(3)),
+                ([0.5, 0.5, 0.5, 0.5], [[0, 1, 0], [0, 0, 1], [1, 0, 0]]),
+                ([0, 2**-0.5, 0, 2**-0.5], [[0, 0, -1], [0, 1, 0], [1, 0, 0]]),
+                ([2**-0.5, 0, 0, 2**-0.5], [[1, 0, 0], [0, 0, 1], [0, -1, 0]]),
+            ]
+        ):
+            s.receive(i, message(i, q_global_to_imu_jpl_xyzw=q))
+            self.assertEqual(s.trail.current.quaternion, tuple(q))
+            np.testing.assert_allclose(s.trail.current.axes, axes, atol=1e-10)
+        mounted = Subscriber(Trail(), [0, 0, 1, 0, 1, 0], True)
+        mounted.receive(0, message(1, q_global_to_imu_jpl_xyzw=[0.5] * 4))
+        self.assertEqual(mounted.trail.current.axes, ((0, 0, 1),))

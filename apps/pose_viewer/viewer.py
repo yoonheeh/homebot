@@ -23,6 +23,24 @@ class Pose:
     z: float
     heading: float | None
     initialized: bool
+    quaternion: tuple = (0, 0, 0, 1)
+    chassis_forward: tuple | None = None
+
+    @property
+    def axes(self):
+        if self.chassis_forward is not None:
+            return (self.chassis_forward,)
+        return _imu_axes(*self.quaternion)
+
+
+def _imu_axes(x, y, z, w):
+    # Rows of the JPL global-to-IMU matrix express each IMU axis in
+    # openvins_local. Equivalently these are columns of its inverse.
+    return (
+        (1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y)),
+        (2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x)),
+        (2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)),
+    )
 
 
 def pose(t, x, y, z, qx, qy, qz, qw, initialized, mount=None):
@@ -31,26 +49,20 @@ def pose(t, x, y, z, qx, qy, qz, qw, initialized, mount=None):
         or abs(hypot(qx, qy, qz, qw) - 1) > 1e-5
     ):
         raise ValueError("Expected finite pose and unit quaternion")
-    # First row of the JPL global-to-IMU matrix gives IMU +X in global axes.
-    dx, dy = 1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy + qw * qz)
+    q = (qx, qy, qz, qw)
+    axes = _imu_axes(*q)
+    forward = None
     if mount:
-        # Rows of the global-to-IMU matrix are local directions of IMU axes.
-        def rotate(xi, yi, zi):
-            return (
-                xi * dx + yi * 2 * (qx * qy - qw * qz) + zi * 2 * (qx * qz + qw * qy),
-                xi * dy
-                + yi * (1 - 2 * (qx * qx + qz * qz))
-                + zi * 2 * (qy * qz - qw * qx),
-                xi * 2 * (qx * qz - qw * qy)
-                + yi * 2 * (qy * qz + qw * qx)
-                + zi * (1 - 2 * (qx * qx + qy * qy)),
-            )
 
-        tx, ty, tz = rotate(*mount[:3])
+        def rotate(vector):
+            return tuple(sum(c * v for c, v in zip(vector, row)) for row in zip(*axes))
+
+        tx, ty, tz = rotate(mount[:3])
         x, y, z = x + tx, y + ty, z + tz
-        dx, dy, _ = rotate(*mount[3:])
+        forward = rotate(mount[3:])
+    dx, dy, _ = forward or axes[0]
     heading = degrees(atan2(dy, dx)) if hypot(dx, dy) > 1e-6 else None
-    return Pose(t, x, y, z, heading, initialized)
+    return Pose(t, x, y, z, heading, initialized, q, forward)
 
 
 def replay(file):
@@ -403,7 +415,12 @@ def main():
         metavar="PATH",
         help="record Rerun data without opening the viewer",
     )
+    parser.add_argument(
+        "--trail", action="store_true", help="include pose history in Rerun"
+    )
     args = parser.parse_args()
+    if args.trail and not args.rerun:
+        parser.error("--trail requires --rerun")
     if args.rerun and not args.map:
         parser.error("--rerun requires --zenoh --map")
     if (args.depth or args.save_rrd is not None) and not args.rerun:
@@ -447,7 +464,7 @@ def main():
             if args.rerun:
                 from native_view import NativeView
 
-                native = NativeView(frame, args.depth, args.save_rrd)
+                native = NativeView(frame, args.depth, args.save_rrd, args.trail)
                 stack.callback(native.close)
             drain = _subscribe(stack, session, sub, args.map, native)
             if native:

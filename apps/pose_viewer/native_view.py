@@ -3,7 +3,6 @@
 import json
 from collections import deque
 from itertools import groupby
-from math import radians, cos, sin
 
 import numpy as np
 import rerun as rr
@@ -35,12 +34,15 @@ def _map(grid):
         x0, y0 = x0 + i * r, y0 + j * r
         x1, y1 = x0 + cells.shape[1] * r, y0 + cells.shape[0] * r
     colors = np.array([[145, 163, 189], [250, 248, 239], [123, 42, 70]], dtype=np.uint8)
-    return rr.Mesh3D(
+    rgb = colors[cells]
+    mesh = rr.Mesh3D(
         vertex_positions=[[x0, y0, 0], [x1, y0, 0], [x1, y1, 0], [x0, y1, 0]],
         triangle_indices=[[0, 1, 2], [0, 2, 3]],
         vertex_texcoords=[[0, 0], [1, 0], [1, 1], [0, 1]],
-        albedo_texture=colors[cells],
+        albedo_texture=rgb,
     )
+
+    return mesh, rgb[::-1].copy(), (x0, y1, (x1 - x0) / cells.shape[1])
 
 
 def _cloud(pixels, intrinsics):
@@ -58,7 +60,8 @@ def _cloud(pixels, intrinsics):
 
 
 class NativeView:
-    def __init__(self, frame, depth, path):
+    def __init__(self, frame, depth, path, trail=False):
+        self.show_trail = trail
         self.frame = frame
         self.show_depth = depth
         self.pending = deque(maxlen=2)
@@ -72,7 +75,10 @@ class NativeView:
             side.append(rrb.Spatial3DView(origin="/camera", name="Camera points (m)"))
         layout = rrb.Blueprint(
             rrb.Horizontal(
-                rrb.Spatial3DView(origin="/local", name="OpenVINS local (m)"),
+                rrb.Vertical(
+                    rrb.Spatial3DView(origin="/local", name="OpenVINS local (m)"),
+                    rrb.Spatial2DView(origin="/map", name="Top down · +X right, +Y up"),
+                ),
                 rrb.Vertical(*side),
                 column_shares=[3, 1],
             )
@@ -125,6 +131,7 @@ class NativeView:
         trail = sub.trail
         if self.resets != trail.restarts:
             rr.log("local", rr.Clear.recursive())
+            rr.log("map", rr.Clear.recursive())
             rr.log("depth", rr.Clear.recursive())
             rr.log("camera/points", rr.Clear.flat())
             self.resets = trail.restarts
@@ -132,7 +139,9 @@ class NativeView:
         if sub.grid is not self.grid:
             self.grid = sub.grid
             if self.grid:
-                rr.log("local/grid", _map(self.grid))
+                mesh, image, self.viewport = _map(self.grid)
+                rr.log("local/grid", mesh)
+                rr.log("map/cells", rr.Image(image))
         for _ in range(len(self.pending)):
             item = self.pending.popleft()
             _, m, pixels = item
@@ -172,9 +181,40 @@ class NativeView:
                     "Tracking quality unknown",
                     f"XYZ (m): {p.x:.3f}, {p.y:.3f}, {p.z:.3f}",
                     f"+X heading: {heading}",
+                    "Axes: X red, Y green, Z blue"
+                    if p.chassis_forward is None
+                    else "Measured +X only",
                     f"Device: {p.t:.3f} s",
                 ]
             )
+            if self.grid:
+                x0, y1, res = self.viewport
+                point = [(p.x - x0) / res, (y1 - p.y) / res]
+                stale = now - self.grid.received >= TIMEOUT
+                color = [240, 103, 32] if stale else [0, 139, 139]
+                label = f"{self.frame} · {'STALE grid' if stale else 'fresh grid'} · {res:g} m/cell"
+                rr.log(
+                    "map/current",
+                    rr.Points2D(
+                        [point],
+                        colors=[color],
+                        radii=rr.Radius.ui_points(5),
+                        labels=[label],
+                        show_labels=True,
+                    ),
+                )
+                if p.heading is None:
+                    rr.log("map/forward", rr.Clear.flat())
+                else:
+                    forward = np.asarray(p.axes[0][:2]) * [1, -1]
+                    rr.log(
+                        "map/forward",
+                        rr.Arrows2D(
+                            origins=[point],
+                            vectors=[forward * (0.35 / res / np.linalg.norm(forward))],
+                            colors=[color],
+                        ),
+                    )
             if p is not self.previous:
                 self.previous = p
                 self._pose(trail)
@@ -198,18 +238,19 @@ class NativeView:
             "local/position",
             rr.Points3D([pos], colors=[color], radii=0.045, labels=[self.frame]),
         )
-        if p.heading is None:
-            rr.log("local/heading", rr.Clear.flat())
-        else:
-            a = radians(p.heading)
-            rr.log(
-                "local/heading",
-                rr.Arrows3D(
-                    origins=[pos],
-                    vectors=[[0.35 * cos(a), 0.35 * sin(a), 0]],
-                    colors=[[235, 101, 25]],
-                ),
-            )
+        axes = p.axes
+        rr.log(
+            "local/heading",
+            rr.Arrows3D(
+                origins=[pos] * len(axes),
+                vectors=0.35 * np.asarray(axes),
+                colors=[[232, 55, 46], [36, 178, 72], [52, 110, 244]][: len(axes)],
+                labels=["+X", "+Y", "+Z"][: len(axes)],
+                radii=0.012,
+            ),
+        )
+        if not self.show_trail:
+            return
         strips = []
         for state, points in groupby(
             trail.points, key=lambda v: None if v is None else v.initialized
