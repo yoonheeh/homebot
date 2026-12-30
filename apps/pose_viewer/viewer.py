@@ -9,7 +9,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from math import atan2, cos, degrees, hypot, isfinite, radians, sin
 from threading import Lock
-from time import monotonic
+from time import monotonic, sleep
 
 HEADER = "device_s,x_m,y_m,z_m,qx,qy,qz,qw,initialized".split(",")
 TIMEOUT = 0.5
@@ -333,7 +333,7 @@ class Subscriber:
         self._match()
 
 
-def _subscribe(stack, session, sub, mapping):
+def _subscribe(stack, session, sub, mapping, native=None):
     lock = Lock()
     poses = deque(maxlen=512 if mapping else None)
     grids = deque(maxlen=3)
@@ -350,23 +350,31 @@ def _subscribe(stack, session, sub, mapping):
     if mapping:
         listen(GRID_KEY, grids, MAX_CELLS + HEADER_LIMIT + 1)
 
+    depths = deque(maxlen=2)
+    if native and native.show_depth:
+        from native_view import DEPTH_KEY
+
+        listen(DEPTH_KEY, depths, 4 * MAX_CELLS + HEADER_LIMIT + 1)
+
     def drain():
         with lock:
             batch = list(poses)
             maps = list(grids)
             poses.clear()
             grids.clear()
+            images = list(depths)
+            depths.clear()
         for item in batch:
             sub.receive(*item)
         for item in maps:
             sub.receive_grid(*item)
+        for item in images:
+            native.receive_depth(*item)
 
     return drain
 
 
 def main():
-    import matplotlib.pyplot as plt
-
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--csv", type=argparse.FileType("r"))
@@ -384,7 +392,24 @@ def main():
         metavar=("X", "Y", "Z", "FX", "FY", "FZ"),
         help="measured chassis origin (m) and unit forward vector in IMU axes",
     )
+    parser.add_argument(
+        "--rerun", action="store_true", help="open the native Rerun map viewer"
+    )
+    parser.add_argument(
+        "--depth", action="store_true", help="add matched metric depth to Rerun"
+    )
+    parser.add_argument(
+        "--save-rrd",
+        metavar="PATH",
+        help="record Rerun data without opening the viewer",
+    )
     args = parser.parse_args()
+    if args.rerun and not args.map:
+        parser.error("--rerun requires --zenoh --map")
+    if (args.depth or args.save_rrd is not None) and not args.rerun:
+        parser.error("--depth and --save-rrd require --rerun")
+    if args.save_rrd == "":
+        parser.error("--save-rrd requires a file path")
     if args.map and not args.zenoh:
         parser.error("--map requires --zenoh")
     if args.mount and (
@@ -397,8 +422,11 @@ def main():
         )
     frame = "Chassis" if args.mount else "IMU"
     trail = Trail()
-    fig, ax = plt.subplots(figsize=(8, 7), layout="constrained")
-    fig.suptitle(f"OpenVINS   /   {frame} trajectory", fontweight="bold")
+    if not args.rerun:
+        import matplotlib.pyplot as plt
+
+        fig, ax = plt.subplots(figsize=(8, 7), layout="constrained")
+        fig.suptitle(f"OpenVINS   /   {frame} trajectory", fontweight="bold")
     with ExitStack() as stack:
         if args.csv:
             rows = replay(stack.enter_context(args.csv))
@@ -415,7 +443,21 @@ def main():
                     config.insert_json5("scouting/multicast/enabled", "false")
             session = stack.enter_context(zenoh.open(config))
             sub = Subscriber(trail, args.mount, args.map)
-            drain = _subscribe(stack, session, sub, args.map)
+            native = None
+            if args.rerun:
+                from native_view import NativeView
+
+                native = NativeView(frame, args.depth, args.save_rrd)
+                stack.callback(native.close)
+            drain = _subscribe(stack, session, sub, args.map, native)
+            if native:
+                try:
+                    while True:
+                        drain()
+                        native.update(sub, monotonic())
+                        sleep(0.08)
+                except KeyboardInterrupt:
+                    return
         while plt.fignum_exists(fig.number):
             if args.csv:
                 now = monotonic() - start

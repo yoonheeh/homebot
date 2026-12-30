@@ -47,3 +47,24 @@ Open map-0.png through map-3.png in /tmp/homebot-map in order. The IMU moves rig
 ![Final frame of the synthetic replay](map.png)
 
 For grids wider or taller than 5 m the plot fits known cells and the trail with a margin. If every cell is unknown it fits the trail alone. Blue-gray marks unknown cells and white marks space outside the snapshot.
+
+## Open the native Rerun viewer
+
+From the checkout root on a desktop, start the publishers and run
+
+```sh
+uv run --no-project --python 3.12 --with rerun-sdk==0.47.0 --with eclipse-zenoh==1.10.2 python apps/pose_viewer/viewer.py --zenoh --map --rerun --depth
+```
+
+Omit `--depth` to skip the camera panels. Use the same `--connect` and measured `--mount` options as above. Press Ctrl-C in the terminal to stop the subscriber.
+
+The 3D view draws the grid on local Z = 0 as a reference plane. It shows the estimated XYZ trajectory in metres and a 35 cm arrow along projected +X. The plane does not measure floor height. For large grids the texture includes two cells of padding around known cells where available. The status panel reports initialization, heading, reset count and independent receipt ages.
+
+With `--depth`, the viewer matches `homebot/openvins/depth/v1` to the pose stream and exposure time. The image shows optical depth in metres. The separate cloud uses the camera intrinsics to project positive, finite samples into camera coordinates (+X right, +Y down, +Z forward). It samples at most 256 rows and columns. Points are not accumulated in the local map.
+
+Append `--save-rrd /tmp/live.rrd` to record without opening a GUI. To test without publishers or a display, run
+
+```sh
+uv run --no-project --python 3.12 --with rerun-sdk==0.47.0 python apps/pose_viewer/rerun_check.py /tmp/homebot-viewer.rrd
+rerun rrd verify /tmp/homebot-viewer.rrd
+```

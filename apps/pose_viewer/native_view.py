@@ -1,0 +1,226 @@
+"""Native Rerun output for the matched Zenoh viewer."""
+
+import json
+from collections import deque
+from itertools import groupby
+from math import radians, cos, sin
+
+import numpy as np
+import rerun as rr
+import rerun.blueprint as rrb
+
+from viewer import _envelope, _number, TIMEOUT, HEADER_LIMIT, MAX_CELLS
+
+DEPTH_KEY = "homebot/openvins/depth/v1"
+
+
+def _age(name, now, last):
+    if last is None:
+        return f"{name}: waiting"
+    age = now - last
+    return f"{name}: {'STALE' if age >= TIMEOUT else 'fresh'} {age:.2f} s"
+
+
+def _map(grid):
+    # UV (0,0) samples the first row, which is the lowest local Y.
+    x0, x1, y0, y1 = grid.extent
+    cells = grid.cells
+    if grid.bounds and grid.bounds != grid.extent:
+        left, right, bottom, top = grid.bounds
+        w = cells.shape[1]
+        r = (x1 - x0) / w
+        i = max(0, round((left - x0) / r) - 2)
+        j = max(0, round((bottom - y0) / r) - 2)
+        cells = cells[j : round((top - y0) / r) + 2, i : round((right - x0) / r) + 2]
+        x0, y0 = x0 + i * r, y0 + j * r
+        x1, y1 = x0 + cells.shape[1] * r, y0 + cells.shape[0] * r
+    colors = np.array([[145, 163, 189], [250, 248, 239], [123, 42, 70]], dtype=np.uint8)
+    return rr.Mesh3D(
+        vertex_positions=[[x0, y0, 0], [x1, y0, 0], [x1, y1, 0], [x0, y1, 0]],
+        triangle_indices=[[0, 1, 2], [0, 2, 3]],
+        vertex_texcoords=[[0, 0], [1, 0], [1, 1], [0, 1]],
+        albedo_texture=colors[cells],
+    )
+
+
+def _cloud(pixels, intrinsics):
+    # Coordinates in the rectified camera, independent of the IMU mount.
+    fx, fy, cx, cy = map(float, intrinsics)
+    step = max(1, (max(pixels.shape) + 255) // 256)
+    z = pixels[::step, ::step]
+    row, col = np.nonzero(np.isfinite(z) & (z > 0))
+    z = z[row, col]
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        xyz = np.column_stack(
+            ((col * step - cx) * z / fx, (row * step - cy) * z / fy, z)
+        ).astype(np.float32)
+    return xyz[np.isfinite(xyz).all(axis=1)]
+
+
+class NativeView:
+    def __init__(self, frame, depth, path):
+        self.frame = frame
+        self.show_depth = depth
+        self.pending = deque(maxlen=2)
+        self.depth = None
+        self.grid = None
+        self.previous = None
+        self.resets = 0
+        side = [rrb.TextDocumentView(origin="/status", name="Live status")]
+        if depth:
+            side.append(rrb.Spatial2DView(origin="/depth", name="Camera depth (m)"))
+            side.append(rrb.Spatial3DView(origin="/camera", name="Camera points (m)"))
+        layout = rrb.Blueprint(
+            rrb.Horizontal(
+                rrb.Spatial3DView(origin="/local", name="OpenVINS local (m)"),
+                rrb.Vertical(*side),
+                column_shares=[3, 1],
+            )
+        )
+        rr.init("homebot_live_map", strict=True)
+        if path:
+            rr.save(path, default_blueprint=layout)
+        else:
+            rr.spawn(default_blueprint=layout)
+        rr.log("local", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
+        if depth:
+            rr.log("camera", rr.ViewCoordinates.RDF, static=True)
+
+    def close(self):
+        rr.disconnect()
+
+    def receive_depth(self, now, data):
+        try:
+            split = data.index(b"\n", 0, HEADER_LIMIT + 1)
+            m = json.loads(data[:split].decode())
+            w, h = m["width"], m["height"]
+            k = m["intrinsics"]
+            transform = m["imu_to_camera"]
+            if not (
+                _envelope(m)
+                and type(w) is type(h) is int
+                and w > 0
+                and h > 0
+                and w * h <= MAX_CELLS
+                and len(data) == split + 1 + 4 * w * h
+                and isinstance(k, list)
+                and len(k) == 4
+                and all(map(_number, k))
+                and min(k[:2]) > 0
+                and max(map(abs, k)) <= 1e9
+                and isinstance(transform, list)
+                and len(transform) == 3
+                and all(
+                    isinstance(row, list) and len(row) == 4 and all(map(_number, row))
+                    for row in transform
+                )
+            ):
+                return
+            pixels = np.frombuffer(data, dtype="<f4", offset=split + 1).reshape(h, w)
+            self.pending.append((now, m, pixels))
+        except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
+            return
+
+    def update(self, sub, now):
+        trail = sub.trail
+        if self.resets != trail.restarts:
+            rr.log("local", rr.Clear.recursive())
+            rr.log("depth", rr.Clear.recursive())
+            rr.log("camera/points", rr.Clear.flat())
+            self.resets = trail.restarts
+            self.grid = self.previous = self.depth = None
+        if sub.grid is not self.grid:
+            self.grid = sub.grid
+            if self.grid:
+                rr.log("local/grid", _map(self.grid))
+        for _ in range(len(self.pending)):
+            item = self.pending.popleft()
+            _, m, pixels = item
+            if m["stream_id"] in sub.retired:
+                continue
+            if m["stream_id"] != sub.stream or m["device_s"] > trail.current.t:
+                self.pending.append(item)
+            elif m["device_s"] in sub.exposures and (
+                self.depth is None
+                or (
+                    m["seq"] > self.depth[1]["seq"]
+                    and m["device_s"] > self.depth[1]["device_s"]
+                )
+            ):
+                self.depth = item
+                rr.log("depth", rr.DepthImage(pixels, meter=1))
+                points = _cloud(pixels, m["intrinsics"])
+                rr.log(
+                    "camera/points",
+                    rr.Points3D(points, colors=[[76, 184, 213]])
+                    if len(points)
+                    else rr.Clear.flat(),
+                )
+        lines = [
+            f"{self.frame} · {sub.source} · resets {self.resets}",
+            _age("Pose", now, trail.last),
+            _age("Grid", now, self.grid.received if self.grid else None),
+        ]
+        if self.show_depth:
+            lines.append(_age("Depth", now, self.depth[0] if self.depth else None))
+        if trail.last is not None:
+            p = trail.current
+            heading = "undefined" if p.heading is None else f"{p.heading:.1f}°"
+            lines.extend(
+                [
+                    "Initialized" if p.initialized else "Uninitialized",
+                    "Tracking quality unknown",
+                    f"XYZ (m): {p.x:.3f}, {p.y:.3f}, {p.z:.3f}",
+                    f"+X heading: {heading}",
+                    f"Device: {p.t:.3f} s",
+                ]
+            )
+            if p is not self.previous:
+                self.previous = p
+                self._pose(trail)
+        lines.extend(
+            [
+                "",
+                "Blue-gray: unknown",
+                "Ivory: free",
+                "Burgundy: occupied",
+                "Grid plane: local Z = 0 m",
+            ]
+        )
+        self.status = "\n".join(lines)
+        rr.log("status", rr.TextDocument(self.status))
+
+    def _pose(self, trail):
+        p = trail.current
+        pos = [p.x, p.y, p.z]
+        color = [13, 164, 157] if p.initialized else [245, 155, 45]
+        rr.log(
+            "local/position",
+            rr.Points3D([pos], colors=[color], radii=0.045, labels=[self.frame]),
+        )
+        if p.heading is None:
+            rr.log("local/heading", rr.Clear.flat())
+        else:
+            a = radians(p.heading)
+            rr.log(
+                "local/heading",
+                rr.Arrows3D(
+                    origins=[pos],
+                    vectors=[[0.35 * cos(a), 0.35 * sin(a), 0]],
+                    colors=[[235, 101, 25]],
+                ),
+            )
+        strips = []
+        for state, points in groupby(
+            trail.points, key=lambda v: None if v is None else v.initialized
+        ):
+            if state is not None:
+                strip = [[v.x, v.y, v.z] for v in points]
+                if len(strip) > 1:
+                    strips.append(strip)
+        rr.log(
+            "local/path",
+            rr.LineStrips3D(strips, colors=[[13, 164, 157]], radii=0.014)
+            if strips
+            else rr.Clear.flat(),
+        )
