@@ -2,6 +2,9 @@
 #include "transports/unix_socket.h"
 
 #include "transports/zeromq.h"
+#ifdef IPC_ZENOH
+#include "transports/zenoh.h"
+#endif
 
 #include <charconv>
 #include <iostream>
@@ -19,7 +22,7 @@ uint64_t number(std::string_view arg) {
   return value;
 }
 
-ipc::Settings parse(int argc, char** argv, bool& zmq, ipc::CpuUsage& cpu) {
+ipc::Settings parse(int argc, char** argv, std::string_view& mode, ipc::CpuUsage& cpu) {
   if (argc == 4) return {number(argv[1]), number(argv[2]), number(argv[3])};
   std::map<std::string_view, std::string_view> flags;
   for (int i = 1; i < argc; i += 2) {
@@ -30,9 +33,7 @@ ipc::Settings parse(int argc, char** argv, bool& zmq, ipc::CpuUsage& cpu) {
       throw std::invalid_argument("unknown, incomplete or repeated option");
   }
   if (!flags.count("--transport")) flags["--transport"] = "unix_stream";
-  zmq = flags["--transport"] == "zeromq";
-  if (!zmq && flags["--transport"] != "unix_stream")
-    throw std::invalid_argument("unsupported transport");
+  mode = flags["--transport"];
   bool wheel = flags.count("--payload");
   if (wheel && (flags["--payload"] != "wheel" || flags.count("--bytes")))
     throw std::invalid_argument("expected either --payload wheel or --bytes N");
@@ -49,17 +50,24 @@ ipc::Settings parse(int argc, char** argv, bool& zmq, ipc::CpuUsage& cpu) {
 
 int main(int argc, char** argv) {
   try {
-    bool zmq = false;
+    std::string_view mode = "unix_stream";
     ipc::CpuUsage cpu;
-    const auto settings = parse(argc, argv, zmq, cpu);
-    auto factory = zmq ? ipc::zeromq() : ipc::unix_socket();
+    const auto settings = parse(argc, argv, mode, cpu);
+    std::unique_ptr<ipc::TransportFactory> factory;
+    if (mode == "unix_stream") factory = ipc::unix_socket();
+    else if (mode == "zeromq") factory = ipc::zeromq();
+#ifdef IPC_ZENOH
+    else factory = ipc::zenoh(mode);
+#else
+    else throw std::invalid_argument("unsupported transport");
+#endif
     std::cout << ipc::run_benchmark(settings, *factory).dump() << std::endl;
     if (settings.cpu)
       std::cerr << nlohmann::json{{"sender_cpu_ns", cpu.sender_ns},
                                   {"receiver_cpu_ns", cpu.receiver_ns}}.dump() << std::endl;
     return std::cout ? 0 : 1;
   } catch (const std::exception& e) {
-    std::cerr << e.what() << "\nusage: ipc_benchmark [--transport unix_stream|zeromq] [--cpu process] "
+    std::cerr << e.what() << "\nusage: ipc_benchmark [--transport MODE] [--cpu process] "
                  "(--bytes N | --payload wheel) --hz N --count N\n       ipc_benchmark BYTES HZ COUNT\n";
     return 1;
   }
