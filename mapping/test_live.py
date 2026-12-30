@@ -270,6 +270,9 @@ class LiveTest(unittest.TestCase):
         msg = (live.DEPTH, json.dumps(h).encode() + b"\n" + image.tobytes())
         self.assertLessEqual(live.parse(*msg)[3]["depth_m"].size, 2048)
         self.assertTrue(feed(live.Mapper(0), [p, msg]))
+        h.update(width=630, height=13)
+        raw = json.dumps(h).encode() + b"\n" + image[:13, :630].tobytes()
+        self.assertLessEqual(live.parse(live.DEPTH, raw)[3]["depth_m"].size, 2048)
 
     def test_mapper_restart_uses_depth_sequence(self):
         previous = feed(live.Mapper(0), pair(4, seq=80))[0]

@@ -94,6 +94,8 @@ def depth(h, body):
         raise ValueError("unsupported field of view")
     image = np.frombuffer(body, "<f4").reshape(height, width)
     step = math.ceil(math.sqrt(image.size / 2048))
+    while math.ceil(width / step) * math.ceil(height / step) > 2048:
+        step += 1
     sampled = image[::step, ::step]
     if not np.any((sampled > 0) & (sampled <= 5)):
         raise ValueError("no usable depth samples")
