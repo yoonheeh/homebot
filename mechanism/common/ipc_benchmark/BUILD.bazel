@@ -130,3 +130,15 @@ cc_test(
     target_compatible_with = ["@platforms//cpu:aarch64", "@platforms//os:linux"],
     deps = [":transport", ":zenoh"],
 )
+
+sh_test(
+    name = "concurrent_test",
+    srcs = ["tests/concurrent_test.sh"],
+    args = ["$(location :ipc_benchmark)"],
+    data = [
+        ":ipc_benchmark",
+        "tests/concurrent_test.py",
+        "analyze_concurrent.py",
+        "run_concurrent.py",
+    ],
+)

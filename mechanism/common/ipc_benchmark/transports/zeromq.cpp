@@ -1,13 +1,13 @@
 #include "zeromq.h"
 
 #include <unistd.h>
-#include <zmq.hpp>
 
 #include <algorithm>
-#include <cstring>
 #include <cstdio>
+#include <cstring>
 #include <stdexcept>
 #include <system_error>
+#include <zmq.hpp>
 
 #include "mechanism/common/ipc_benchmark/stream_io.h"
 
@@ -36,7 +36,8 @@ struct Endpoint {
       auto remaining = until - Clock::now();
       if (remaining <= 0ns) break;
       zmq::pollitem_t item{socket.handle(), 0, ZMQ_POLLIN, 0};
-      zmq::poll(&item, 1, std::chrono::ceil<std::chrono::milliseconds>(remaining));
+      zmq::poll(&item, 1,
+                std::chrono::ceil<std::chrono::milliseconds>(remaining));
     }
     return false;
   }
@@ -47,7 +48,8 @@ struct Pub : Publisher, Endpoint {
   void publish(Header header, const Payload& data, Deadline until) override {
     zmq::message_t frame(sizeof header + data.size());
     std::memcpy(frame.data(), &header, sizeof header);
-    std::memcpy(static_cast<char*>(frame.data()) + sizeof header, data.data(), data.size());
+    std::memcpy(static_cast<char*>(frame.data()) + sizeof header, data.data(),
+                data.size());
     if (Clock::now() >= until || !socket.send(frame, zmq::send_flags::dontwait))
       throw std::runtime_error("ZeroMQ publish timeout");
   }
@@ -55,13 +57,15 @@ struct Pub : Publisher, Endpoint {
 
 struct Sub : Subscriber, Endpoint {
   Sub() : Endpoint(zmq::socket_type::sub) {}
-  ReadResult receive_until(Header& header, Payload& data, Deadline until) override {
+  ReadResult receive_until(Header& header, Payload& data,
+                           Deadline until) override {
     zmq::message_t frame;
     if (!receive(frame, until)) return ReadResult::timeout;
     if (frame.size() != sizeof header + data.size() || frame.more())
       throw std::runtime_error("invalid ZeroMQ frame");
     std::memcpy(&header, frame.data(), sizeof header);
-    std::memcpy(data.data(), static_cast<char*>(frame.data()) + sizeof header, data.size());
+    std::memcpy(data.data(), static_cast<char*>(frame.data()) + sizeof header,
+                data.size());
     return ReadResult::frame;
   }
 };
@@ -73,14 +77,17 @@ class Factory : public TransportFactory {
 
  public:
   Factory() {
-    std::snprintf(directory, sizeof directory, "/tmp/homebot.%ld.XXXXXX", static_cast<long>(getpid()));
-    if (!mkdtemp(directory)) throw std::system_error(errno, std::generic_category(), "mkdtemp");
+    std::snprintf(directory, sizeof directory, "/tmp/homebot.%ld.XXXXXX",
+                  static_cast<long>(getpid()));
+    if (!mkdtemp(directory))
+      throw std::system_error(errno, std::generic_category(), "mkdtemp");
     path = std::string(directory) + "/data";
   }
   ~Factory() override {
     unlink(path.c_str());
     rmdir(directory);
   }
+  std::string endpoint() const override { return "ipc://" + path; }
   const char* name() const override { return "zeromq"; }
 
   std::unique_ptr<Publisher> publisher(Deadline until) override {
@@ -120,5 +127,7 @@ class Factory : public TransportFactory {
 };
 }  // namespace
 
-std::unique_ptr<TransportFactory> zeromq() { return std::make_unique<Factory>(); }
+std::unique_ptr<TransportFactory> zeromq() {
+  return std::make_unique<Factory>();
+}
 }  // namespace ipc

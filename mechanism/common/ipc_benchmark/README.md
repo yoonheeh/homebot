@@ -266,3 +266,70 @@ Keep the same payload, rate, count and board conditions when comparing runs.
 the one-second cutoff and the call to `summarize()`. Do not move timestamps
 into individual transports or include startup in the measured interval.
 The test-only pipe exercises this interface without testing PUB/SUB discovery.
+
+## Run wheel, RGB and depth together on Firefly (#40)
+
+Reserve the entire board for at least 75 minutes. Use the Firefly reservation
+instructions and SSH configuration from the shared resource guide. Check
+the board address, hostname, load, running jobs, available disk space,
+absence of Zenoh processes and segments, and availability of loopback TCP
+ports 27391–27393. Use a new private directory outside the shared checkout.
+No cameras, motor services or serial devices participate.
+
+From a clean checkout, with SSH_CONFIG pointing at the verified Firefly
+configuration, build and transfer the benchmark. Keep the private network
+snapshots local. Repeat the idle checks immediately before and after timing.
+
+```sh
+p=mechanism/common/ipc_benchmark
+USE_BAZEL_VERSION=9.4.0 bazel build --jobs=1 --config=arm64 --nostamp --lockfile_mode=off //$p:all
+b=bazel-bin/$p/ipc_benchmark
+sha=$(shasum -a 256 "$b" | cut -d' ' -f1)
+rev=$(git rev-parse HEAD)
+dir=$(ssh -F "$SSH_CONFIG" homebot-firefly 'mktemp -d /tmp/ipc40.XXXXXXXX')
+scp -F "$SSH_CONFIG" "$b" "$p/run_concurrent.py" "homebot-firefly:$dir/"
+ssh -F "$SSH_CONFIG" homebot-firefly "cd $dir && python3 -B run_concurrent.py $rev $sha"
+scp -r -F "$SSH_CONFIG" "homebot-firefly:$dir" ./ipc40-raw
+python3 -B "$p/analyze_concurrent.py" ./ipc40-raw > concurrent.json
+```
+
+Use a separate directory and pass `--smoke` to both Python commands for a
+two-second functional check per configuration. Keep all partial results
+on failure. Confirm all parents and children are gone before inspecting
+leftover sockets or segments. Run `./ipc_benchmark --cleanup-zenoh-shm`
+only on the still-exclusive idle board with no other Zenoh users. It checks
+orphans system-wide. Remove only this run's private files after transfer.
+
+Each of three rounds rotates the order of all ZeroMQ IPC, all Zenoh Unix,
+Zenoh TCP wheels with TCP/shared-memory images, and Zenoh Unix wheels with
+TCP/shared-memory images. Each trial starts six fresh processes. After
+handshakes, one monotonic start time sets three 300-second schedules.
+Wheel JSON uses 41 bytes at 50 Hz, RGB 384000 bytes at 15 Hz and depth
+614400 bytes at 10 Hz, excluding 16-byte headers. The last send is due one
+period before the end. Compare the observed common span, gaps and per-second
+counts with these schedules. All Zenoh socket-only sessions disable SHM.
+
+Each trial.json records the command, endpoint, PIDs, timestamps and CPU.
+The index of each send timestamp is its zero-based ID. Receive rows are
+[ID, echoed send ns, receive ns, SHM backing flag] in arrival order.
+Timestamps use CLOCK_MONOTONIC before publication and after receiving the
+whole frame. The receiver drains for one second after publication ends.
+CPU deltas use CLOCK_PROCESS_CPUTIME_ID over publication and reception,
+including receiver wait for the scheduled start and drain. Serialization
+follows timing. Load samples contain monotonic ns and the board's 1, 5
+and 15 minute load averages, sampled about once per second. During each
+trial the coordinator also collects one network snapshot.
+
+Report every run in full. Startup always means IDs 0 and 1 per stream,
+even if the first shared buffer arrives later. Steady state starts at ID 2.
+Use first valid arrivals through cutoff, nearest-rank latency, mean absolute
+successive latency change in arrival order, and delivered payload bytes
+per second from first send through last valid receipt in each phase.
+Outstanding sends include in-flight and lost frames, with sends first on
+ties. This does not measure internal queue depth.
+
+Flag any loss, wheel p99 at least 2 ms or maximum at least 5 ms, and
+every image delay above 10 ms. Retain cold alerts separately. Report each
+fallback and path transition. Recurring or unexplained image spikes,
+including cold spikes, preclude recommending shared memory. Timing alerts
+are measurement results and never determine native test success.
