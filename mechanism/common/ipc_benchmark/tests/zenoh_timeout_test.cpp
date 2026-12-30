@@ -3,11 +3,11 @@
 
 #include <atomic>
 #include <chrono>
-#include <thread>
 #include <csignal>
 #include <cstdio>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
 
 #include "mechanism/common/ipc_benchmark/transports/zenoh.h"
 
@@ -52,7 +52,8 @@ int main() {
   std::thread resume;
   try {
     auto sender = factory->publisher(Clock::now() + 5s);
-    if (waitpid(child, &status, WUNTRACED) != child || !WIFSTOPPED(status)) return 1;
+    if (waitpid(child, &status, WUNTRACED) != child || !WIFSTOPPED(status))
+      return 1;
     const ipc::Payload frame(614400, 'x');
     const auto until = Clock::now() + 5s;
     resume = std::thread([child, until, &sent] {
@@ -68,5 +69,6 @@ int main() {
     if (resume.joinable()) resume.join();
   }
   if (waitpid(child, &status, 0) != child || status != 0 || !sent) return 1;
-  std::puts("128 depth puts returned within five seconds with subscriber stopped");
+  std::puts(
+      "128 depth puts returned within five seconds with subscriber stopped");
 }

@@ -36,14 +36,17 @@ struct Session {
     config["mode"] = listen ? "peer" : "client";
     config["scouting"]["multicast"]["enabled"] = false;
     config["scouting"]["gossip"]["enabled"] = false;
-    config["transport"]["link"]["protocols"] = {tcp ? "tcp" : "unixsock-stream"};
+    config["transport"]["link"]["protocols"] = {tcp ? "tcp"
+                                                    : "unixsock-stream"};
     auto& shm = config["transport"]["shared_memory"];
     shm["enabled"] = shared;
     if (shared)
-      shm["transport_optimization"] = {{"enabled", true}, {"pool_size", 16777216},
+      shm["transport_optimization"] = {{"enabled", true},
+                                       {"pool_size", 16777216},
                                        {"message_size_threshold", 4096}};
     auto& link = config[listen ? "listen" : "connect"];
-    link["endpoints"] = {tcp ? "tcp/127.0.0.1:27391" : "unixsock-stream/" + path};
+    link["endpoints"] = {tcp ? "tcp/127.0.0.1:27391"
+                             : "unixsock-stream/" + path};
     link["timeout_ms"] = 0;
     link["exit_on_failure"] = true;
     check(z_view_keyexpr_from_str(&key, "homebot/benchmark/frames"), "key");
@@ -52,16 +55,15 @@ struct Session {
     check(z_open(&session, z_move(settings), nullptr), "Zenoh open");
   }
 
-  ~Session() {
-    z_drop(z_move(session));
-  }
+  ~Session() { z_drop(z_move(session)); }
 };
 
 struct Sender : Publisher, Session {
   z_owned_publisher_t pub;
 
   Sender(const std::string& path, bool shared) : Session(path, shared, false) {
-    check(z_declare_publisher(z_loan(session), &pub, z_loan(key), nullptr), "publisher");
+    check(z_declare_publisher(z_loan(session), &pub, z_loan(key), nullptr),
+          "publisher");
   }
 
   ~Sender() override { z_drop(z_move(pub)); }
@@ -69,7 +71,8 @@ struct Sender : Publisher, Session {
   void match(Deadline until) {
     while (Clock::now() < until) {
       z_matching_status_t status;
-      check(z_publisher_get_matching_status(z_loan(pub), &status), "matching status");
+      check(z_publisher_get_matching_status(z_loan(pub), &status),
+            "matching status");
       if (status.matching) return;
       std::this_thread::sleep_for(1ms);
     }
@@ -83,9 +86,11 @@ struct Sender : Publisher, Session {
     std::memcpy(frame, &header, sizeof header);
     std::memcpy(frame + sizeof header, data.data(), data.size());
     z_owned_bytes_t bytes;
-    check(z_bytes_from_buf(&bytes, frame, size, [](void* ptr, void*) {
-      delete[] static_cast<uint8_t*>(ptr);
-    }, nullptr), "Zenoh bytes");
+    check(z_bytes_from_buf(
+              &bytes, frame, size,
+              [](void* ptr, void*) { delete[] static_cast<uint8_t*>(ptr); },
+              nullptr),
+          "Zenoh bytes");
     check(z_publisher_put(z_loan(pub), z_move(bytes), nullptr), "Zenoh put");
     if (Clock::now() > until) throw std::runtime_error("publish timeout");
   }
@@ -113,8 +118,10 @@ struct Receiver : Subscriber, Session {
     auto& self = *static_cast<Receiver*>(context);
     std::lock_guard lock(self.mutex);
     try {
-      if (self.queue.size() == 64) self.overflow = true;
-      else self.queue.emplace_back(sample);
+      if (self.queue.size() == 64)
+        self.overflow = true;
+      else
+        self.queue.emplace_back(sample);
     } catch (...) {
       self.overflow = true;
     }
@@ -124,44 +131,61 @@ struct Receiver : Subscriber, Session {
   Receiver(const std::string& path, bool shared) : Session(path, shared, true) {
     z_owned_closure_sample_t callback;
     z_closure_sample(&callback, enqueue, nullptr, this);
-    check(z_declare_subscriber(z_loan(session), &sub, z_loan(key), z_move(callback), nullptr),
+    check(z_declare_subscriber(z_loan(session), &sub, z_loan(key),
+                               z_move(callback), nullptr),
           "subscriber");
   }
 
   void inspect() {
     z_owned_closure_transport_t transports;
-    z_closure_transport(&transports, [](z_loaned_transport_t* item, void* context) {
-      *static_cast<bool*>(context) = z_transport_is_shm(item);
-    }, nullptr, &negotiated);
-    check(z_info_transports(z_loan(session), z_move(transports)), "Zenoh transports");
+    z_closure_transport(
+        &transports,
+        [](z_loaned_transport_t* item, void* context) {
+          *static_cast<bool*>(context) = z_transport_is_shm(item);
+        },
+        nullptr, &negotiated);
+    check(z_info_transports(z_loan(session), z_move(transports)),
+          "Zenoh transports");
     fallback.reserve(500);
     z_owned_closure_link_t callback;
-    z_closure_link(&callback, [](z_loaned_link_t* item, void* context) {
-      auto& links = *static_cast<Json*>(context);
-      z_owned_string_t src, dst;
-      z_link_src(item, &src);
-      z_link_dst(item, &dst);
-      links.push_back({{"src", std::string(z_string_data(z_loan(src)), z_string_len(z_loan(src)))},
-                       {"dst", std::string(z_string_data(z_loan(dst)), z_string_len(z_loan(dst)))}});
-      z_drop(z_move(src));
-      z_drop(z_move(dst));
-    }, nullptr, &link);
-    check(z_info_links(z_loan(session), z_move(callback), nullptr), "Zenoh links");
-    if (link.size() != 1) throw std::runtime_error("expected one live Zenoh link");
+    z_closure_link(
+        &callback,
+        [](z_loaned_link_t* item, void* context) {
+          auto& links = *static_cast<Json*>(context);
+          z_owned_string_t src, dst;
+          z_link_src(item, &src);
+          z_link_dst(item, &dst);
+          links.push_back({{"src", std::string(z_string_data(z_loan(src)),
+                                               z_string_len(z_loan(src)))},
+                           {"dst", std::string(z_string_data(z_loan(dst)),
+                                               z_string_len(z_loan(dst)))}});
+          z_drop(z_move(src));
+          z_drop(z_move(dst));
+        },
+        nullptr, &link);
+    check(z_info_links(z_loan(session), z_move(callback), nullptr),
+          "Zenoh links");
+    if (link.size() != 1)
+      throw std::runtime_error("expected one live Zenoh link");
   }
 
   ~Receiver() override {
     z_drop(z_move(sub));
     if (link.size() == 1) {
-      link[0].update({{"shm", shm}, {"socket", socket}, {"checked", checked},
-                      {"negotiated_shm", negotiated}, {"socket_ids", fallback}});
+      link[0].update({{"shm", shm},
+                      {"socket", socket},
+                      {"checked", checked},
+                      {"negotiated_shm", negotiated},
+                      {"socket_ids", fallback}});
       std::fprintf(stderr, "%s\n", link[0].dump().c_str());
     }
   }
 
-  ReadResult receive_until(Header& header, Payload& data, Deadline until) override {
+  ReadResult receive_until(Header& header, Payload& data,
+                           Deadline until) override {
     std::unique_lock lock(mutex);
-    if (!ready.wait_until(lock, until, [&] { return overflow || !queue.empty(); }))
+    if (!ready.wait_until(lock, until,
+                          [&] { return overflow || !queue.empty(); }))
       return ReadResult::timeout;
     if (overflow) throw std::runtime_error("Zenoh queue overflow");
     auto bytes = z_sample_payload(z_loan(queue.front().value));
@@ -169,8 +193,10 @@ struct Receiver : Subscriber, Session {
     const bool shared = z_bytes_as_loaned_shm(bytes, &backing) == 0 && backing;
     auto reader = z_bytes_get_reader(bytes);
     if (z_bytes_reader_remaining(&reader) != sizeof header + data.size() ||
-        z_bytes_reader_read(&reader, reinterpret_cast<uint8_t*>(&header), sizeof header) != sizeof header ||
-        z_bytes_reader_read(&reader, reinterpret_cast<uint8_t*>(data.data()), data.size()) != data.size())
+        z_bytes_reader_read(&reader, reinterpret_cast<uint8_t*>(&header),
+                            sizeof header) != sizeof header ||
+        z_bytes_reader_read(&reader, reinterpret_cast<uint8_t*>(data.data()),
+                            data.size()) != data.size())
       throw std::runtime_error("invalid Zenoh frame");
     if (shared) {
       ++shm;
@@ -180,9 +206,10 @@ struct Receiver : Subscriber, Session {
     }
     queue.pop_front();
     if (verify) {
-      if (data.size() == sizeof wheel_json - 1 ?
-          std::memcmp(data.data(), wheel_json, data.size()) != 0 :
-          !std::all_of(data.begin(), data.end(), [](char c) { return c == 'x'; }))
+      if (data.size() == sizeof wheel_json - 1
+              ? std::memcmp(data.data(), wheel_json, data.size()) != 0
+              : !std::all_of(data.begin(), data.end(),
+                             [](char c) { return c == 'x'; }))
         throw std::runtime_error("unexpected payload");
       ++checked;
     }
@@ -217,7 +244,8 @@ struct Factory : TransportFactory {
     channel.writer.reset();
     size_t offset = 0;
     char signal;
-    if (read_until(channel.reader.get(), &signal, 1, offset, until) != ReadResult::frame)
+    if (read_until(channel.reader.get(), &signal, 1, offset, until) !=
+        ReadResult::frame)
       throw std::runtime_error("Zenoh setup failed");
   }
 
@@ -241,9 +269,7 @@ struct Factory : TransportFactory {
 };
 }  // namespace
 
-void cleanup_zenoh_shm() {
-  zc_cleanup_orphaned_shm_segments();
-}
+void cleanup_zenoh_shm() { zc_cleanup_orphaned_shm_segments(); }
 
 std::unique_ptr<TransportFactory> zenoh(std::string_view mode) {
   return std::make_unique<Factory>(mode);

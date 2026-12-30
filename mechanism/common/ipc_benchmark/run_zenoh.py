@@ -36,22 +36,46 @@ def collect(output):
         for trial in range(1, 4):
             for mode in ("zenoh_uds", "zenoh_tcp", "zenoh_shm"):
                 for kind, flag, value, hz, count in CASES:
-                    command = shlex.join([binary, "--transport", mode, flag, value,
-                                          "--hz", str(hz), "--count", str(count),
-                                          "--cpu", "process"])
+                    command = shlex.join(
+                        [
+                            binary,
+                            "--transport",
+                            mode,
+                            flag,
+                            value,
+                            "--hz",
+                            str(hz),
+                            "--count",
+                            str(count),
+                            "--cpu",
+                            "process",
+                        ]
+                    )
                     load = remote("cat /proc/loadavg").stdout.strip()
                     start = timestamp()
                     # Preserve the executable for recovery if SSH disconnects or cleanup fails.
                     safe_to_remove = False
                     result = remote(command, check=False)
                     if result.returncode == 255:
-                        raise RuntimeError(f"SSH lost, check board before removing {binary}")
+                        raise RuntimeError(
+                            f"SSH lost, check board before removing {binary}"
+                        )
                     try:
-                        row = dict(board=board[0], arch=board[1], revision=revision, sha256=digest,
-                                   run=f"{directory}/{trial}/{mode}/{kind}", kind=kind,
-                                   command=command, start=start, finish=timestamp(), load=load,
-                                   status=result.returncode, stdout=result.stdout,
-                                   stderr=result.stderr)
+                        row = dict(
+                            board=board[0],
+                            arch=board[1],
+                            revision=revision,
+                            sha256=digest,
+                            run=f"{directory}/{trial}/{mode}/{kind}",
+                            kind=kind,
+                            command=command,
+                            start=start,
+                            finish=timestamp(),
+                            load=load,
+                            status=result.returncode,
+                            stdout=result.stdout,
+                            stderr=result.stderr,
+                        )
                         print(json.dumps(row), file=output, flush=True)
                         print(row["run"], result.returncode, flush=True)
                     finally:
@@ -62,10 +86,14 @@ def collect(output):
                     result.check_returncode()
                     stats = json.loads(result.stdout)
                     path, cpu = map(json.loads, result.stderr.splitlines())
-                    if (stats["transport"] != mode or stats["sent"] != count or
-                            path["shm"] + path["socket"] != stats["received"] or
-                            (mode != "zenoh_shm" and path["shm"]) or path["checked"] or
-                            min(cpu["sender_cpu_ns"], cpu["receiver_cpu_ns"]) <= 0):
+                    if (
+                        stats["transport"] != mode
+                        or stats["sent"] != count
+                        or path["shm"] + path["socket"] != stats["received"]
+                        or (mode != "zenoh_shm" and path["shm"])
+                        or path["checked"]
+                        or min(cpu["sender_cpu_ns"], cpu["receiver_cpu_ns"]) <= 0
+                    ):
                         raise RuntimeError(row)
     finally:
         if safe_to_remove:

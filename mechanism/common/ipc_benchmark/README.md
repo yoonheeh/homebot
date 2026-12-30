@@ -74,9 +74,9 @@ ipc_benchmark --transport zeromq --bytes 614400 --hz 10 --count 100 --cpu proces
 [All 27 Zenoh runs](results/zenoh.jsonl) delivered all 6,750 messages.
 [ZeroMQ IPC](results/zeromq.jsonl) had the lowest median wheel p50 (570 µs)
 and lowest median process CPU time for every workload. Enabling shared
-memory over Zenoh TCP reduced the median RGB p50 from 2504 to 1650 µs
-and depth p50 from 3723 to 2262 µs. The largest observed delays with
-that setting reached 39.5 ms for RGB and 45.7 ms for depth. The records
+memory over Zenoh TCP reduced the median RGB p50 from 2729 to 1527 µs
+and depth p50 from 3806 to 1861 µs. The largest observed delays with
+that setting reached 40.8 ms for RGB and 54.0 ms for depth. The records
 do not identify which frame had the longest delay.
 
 All three rounds showed the same paths. With shared memory (SHM) disabled,
@@ -101,22 +101,22 @@ Throughput reflects the requested pacing. All loss fractions were zero.
 | Payload | Transport | p50 | p95 | p99 | Max | Jitter | B/s | Lost | CPU ms |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | wheel | ZeroMQ IPC | 570 (568–642) | 676 (617–688) | 690 (678–709) | 824 (765–898) | 27 (25–41) | 2054 (2054–2054) | 0 | 247 (229–282) |
-| wheel | Zenoh Unix | 752 (723–754) | 912 (900–928) | 972 (958–1026) | 1061 (1034–1214) | 97 (96–104) | 2054 (2054–2054) | 0 | 404 (391–431) |
-| wheel | Zenoh TCP | 788 (766–829) | 989 (978–995) | 1066 (1054–1079) | 1111 (1098–1141) | 96 (95–114) | 2054 (2054–2054) | 0 | 427 (406–439) |
-| wheel | Zenoh TCP + SHM | 827 (819–846) | 1025 (1023–1026) | 1087 (1082–1092) | 1260 (1246–1280) | 104 (100–115) | 2054 (2054–2054) | 0 | 460 (450–479) |
+| wheel | Zenoh Unix | 748 (675–750) | 922 (901–936) | 1008 (990–1014) | 2275 (1724–2597) | 99 (91–130) | 2054 (2054–2054) | 0 | 408 (404–425) |
+| wheel | Zenoh TCP | 773 (765–775) | 978 (978–984) | 1058 (1043–1120) | 1152 (1150–1550) | 121 (120–132) | 2054 (2054–2054) | 0 | 402 (400–417) |
+| wheel | Zenoh TCP + SHM | 840 (764–856) | 1043 (960–1096) | 1130 (1058–1174) | 1205 (1196–1729) | 124 (121–149) | 2054 (2054–2054) | 0 | 501 (440–501) |
 | rgb | ZeroMQ IPC | 1874 (1711–2136) | 2101 (1863–2352) | 3091 (2340–3828) | 4062 (2815–4129) | 96 (89–117) | 5797317 (5797248–5797531) | 0 | 378 (355–433) |
-| rgb | Zenoh Unix | 2587 (2352–2637) | 3349 (3189–3393) | 3489 (3420–3735) | 3688 (3685–4767) | 361 (320–458) | 5797104 (5796865–5797174) | 0 | 607 (594–640) |
-| rgb | Zenoh TCP | 2504 (2301–2636) | 3180 (2910–3251) | 3439 (3137–3786) | 4101 (3252–4661) | 259 (243–278) | 5796924 (5796842–5797208) | 0 | 631 (576–677) |
-| rgb | Zenoh TCP + SHM | 1650 (1503–1890) | 2500 (1901–2511) | 3521 (3072–5051) | 28106 (23287–39496) | 486 (424–660) | 5797602 (5797488–5797627) | 0 | 464 (397–499) |
+| rgb | Zenoh Unix | 2363 (2357–2376) | 3186 (3163–3195) | 3526 (3487–3829) | 3981 (3610–4378) | 371 (344–378) | 5797259 (5797020–5797423) | 0 | 622 (582–634) |
+| rgb | Zenoh TCP | 2729 (2663–2749) | 3228 (3198–3319) | 3606 (3366–3683) | 3973 (3931–4432) | 263 (245–284) | 5796994 (5796941–5797003) | 0 | 695 (686–700) |
+| rgb | Zenoh TCP + SHM | 1527 (1436–1686) | 2074 (1743–2314) | 3206 (2493–3424) | 32165 (30759–40847) | 533 (529–703) | 5797736 (5797472–5797741) | 0 | 412 (408–448) |
 | depth | ZeroMQ IPC | 2084 (2074–2374) | 2346 (2328–2439) | 3767 (3643–5304) | 4379 (4311–5681) | 119 (111–161) | 6204643 (6204426–6204752) | 0 | 341 (293–350) |
-| depth | Zenoh Unix | 3313 (3305–3569) | 4520 (4169–4610) | 4827 (4672–4907) | 5102 (4722–5592) | 468 (463–512) | 6203807 (6203774–6204118) | 0 | 629 (623–633) |
-| depth | Zenoh TCP | 3723 (3612–3895) | 4685 (4480–4832) | 5414 (5126–5577) | 5616 (5480–6638) | 383 (378–394) | 6203466 (6203232–6203870) | 0 | 710 (658–718) |
-| depth | Zenoh TCP + SHM | 2262 (1861–2353) | 2834 (2773–2884) | 5947 (3723–6971) | 40151 (30903–45690) | 857 (728–973) | 6204824 (6204644–6204883) | 0 | 433 (381–471) |
+| depth | Zenoh Unix | 3501 (3302–3615) | 4673 (4469–5033) | 5046 (4991–5902) | 5981 (5566–7989) | 504 (480–678) | 6203852 (6203685–6204237) | 0 | 633 (625–665) |
+| depth | Zenoh TCP | 3806 (3728–3987) | 4529 (4428–4562) | 4894 (4724–5689) | 6459 (4998–7329) | 313 (287–319) | 6203541 (6203346–6203929) | 0 | 711 (664–760) |
+| depth | Zenoh TCP + SHM | 1861 (1761–2291) | 2945 (2764–3132) | 7802 (4924–8132) | 30817 (26252–53974) | 754 (590–1161) | 6204776 (6204539–6204945) | 0 | 431 (407–466) |
 
 Both collectors target the reserved Firefly at `88.88.88.161`, recorded as
-`firefly` on aarch64. The Zenoh runs used revision `687717d` on December 30
+`firefly` on aarch64. The Zenoh runs used revision `9a39db0` on December 30
 and the same runner and metrics code as the December 29 ZeroMQ runs.
-The Zenoh one-minute load average before each run ranged from 0.70 to 1.44.
+The Zenoh one-minute load average before each run ranged from 1.52 to 2.55.
 The earlier records lack load samples and a hardware serial number. The
 reservation and hostname identify the board, without independent serial
 confirmation. Different run dates, links, queues and measurement work
