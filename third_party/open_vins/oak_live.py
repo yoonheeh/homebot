@@ -2,6 +2,7 @@
 
 import argparse
 import subprocess
+import sys
 import time
 from collections import deque
 from contextlib import nullcontext
@@ -204,14 +205,23 @@ if __name__ == "__main__":
         "--motion", type=Path, help="Write per-frame optical flow and gyro peaks"
     )
     parser.add_argument("--stop-file", type=Path, help="Finish when this file appears")
+    parser.add_argument("--zenoh", action="store_true", help="Publish live poses")
     args = parser.parse_args()
     if args.stop_file and args.stop_file.exists():
         parser.error("Stop file already exists")
     if args.motion and args.motion.resolve() == Path(args.output).resolve():
         parser.error("Use separate files for poses and motion")
+    command = ["./live", args.output]
+    if args.zenoh:
+        command = [
+            sys.executable,
+            str(Path(__file__).with_name("pose_stream.py")),
+            "live",
+            args.output,
+        ]
     with (
         args.motion.open("x") if args.motion else nullcontext() as motion,
-        subprocess.Popen(["./live", args.output], stdin=subprocess.PIPE) as process,
+        subprocess.Popen(command, stdin=subprocess.PIPE) as process,
         dai.Pipeline() as pipeline,
     ):
         capture(pipeline, process.stdin, args.seconds, motion, args.stop_file)

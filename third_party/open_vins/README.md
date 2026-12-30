@@ -225,6 +225,9 @@ and cumulative IMU count against the recorded streams.
 
 ## Live stereo and IMU on Firefly
 
+See [OpenVINS poses over Zenoh](POSES.md) for optional live publishing,
+CSV replay, a subscriber and the chassis transform.
+
 Build the ROS-free estimator and exercise its input reader on the host.
 
 ```sh

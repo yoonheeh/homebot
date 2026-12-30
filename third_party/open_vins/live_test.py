@@ -57,9 +57,10 @@ def measurements():
     return data + b"E\n"
 
 
-def run(binary, output, data, error=None):
+def run(binary, output, data, error=None, stream=None):
     result = subprocess.run(
-        [binary, output],
+        [binary, output] + (["--pose-fd", str(stream.fileno())] if stream else []),
+        pass_fds=(stream.fileno(),) if stream else (),
         check=False,
         input=CALIBRATION + data,
         stderr=subprocess.PIPE,
@@ -81,6 +82,17 @@ with tempfile.TemporaryDirectory() as directory:
     run(binary, output, measurements())
     with output.open() as file:
         poses = [list(map(float, row)) for row in list(csv.reader(file))[1:]]
+    with tempfile.TemporaryFile(mode="w+") as stream:
+        run(binary, output, measurements(), stream=stream)
+        stream.seek(0)
+        rows = [list(map(float, row)) for row in csv.reader(stream)]
+    with output.open() as file:
+        assert [r[:9] for r in rows] == [
+            list(map(float, row)) for row in list(csv.reader(file))[1:]
+        ]
+    assert rows and all(
+        len(r) == 15 and all(math.isfinite(x) and x >= 0 for x in r[9:]) for r in rows
+    )
     still = [p for p in poses if p[0] < 4]
     assert len(still) >= 10
     assert all(poses[i - 1][0] < poses[i][0] for i in range(1, len(poses)))

@@ -72,3 +72,9 @@ sh_test(
     data = [":live"],
     tags = ["manual"],
 )
+
+sh_test(
+    name = "pose_stream_test",
+    srcs = ["pose_stream_test.py"],
+    data = ["pose_stream.py", "poses_example.csv"],
+)

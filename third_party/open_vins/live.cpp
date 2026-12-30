@@ -9,6 +9,7 @@
 #include "cam/CamRadtan.h"
 #include "core/VioManager.h"
 #include "state/State.h"
+#include "state/StateHelper.h"
 #include "utils/quat_ops.h"
 #include "utils/sensor_data.h"
 
@@ -54,7 +55,14 @@ ov_msckf::VioManagerOptions configure() {
 }  // namespace
 
 int main(int argc, char **argv) try {
-  if (argc != 2) throw std::runtime_error("Usage: live poses.csv");
+  std::ofstream stream;
+  if (argc == 4 && std::string(argv[2]) == "--pose-fd") {
+    stream.exceptions(std::ios::failbit | std::ios::badbit);
+    stream.open(std::string("/dev/fd/") + argv[3]);
+    stream << std::setprecision(17);
+  } else if (argc != 2) {
+    throw std::runtime_error("Usage: live poses.csv [--pose-fd FD]");
+  }
   std::cin.tie(nullptr);
   std::ofstream csv;
   csv.exceptions(std::ios::failbit | std::ios::badbit);
@@ -105,9 +113,20 @@ int main(int argc, char **argv) try {
       throw std::runtime_error("Invalid pose");
     if (++poses == 1)
       std::cerr << "First fresh pose at frame " << frames << '\n';
-    csv << t << ',' << p.x() << ',' << p.y() << ',' << p.z() << ',' << q(0)
-        << ',' << q(1) << ',' << q(2) << ',' << q(3) << ','
-        << estimator.initialized() << std::endl;
+    auto write_pose = [&](std::ostream &out) {
+      out << t << ',' << p.x() << ',' << p.y() << ',' << p.z() << ',' << q(0)
+          << ',' << q(1) << ',' << q(2) << ',' << q(3) << ','
+          << estimator.initialized();
+    };
+    write_pose(csv);
+    csv << std::endl;
+    if (stream.is_open()) {
+      const auto cov = ov_msckf::StateHelper::get_marginal_covariance(
+          state, {state->_imu->p(), state->_imu->q()});
+      write_pose(stream);
+      for (int i = 0; i < 6; ++i) stream << ',' << cov(i, i);
+      stream << std::endl;
+    }
   }
   if (!std::cin) throw std::runtime_error("Capture stopped unexpectedly");
   std::cerr << "frames=" << frames << " poses=" << poses << '\n';
