@@ -54,7 +54,6 @@ struct Session {
 
   ~Session() {
     z_drop(z_move(session));
-    zc_stop_z_runtime();
   }
 };
 
