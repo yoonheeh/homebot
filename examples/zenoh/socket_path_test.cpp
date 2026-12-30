@@ -22,6 +22,9 @@ TEST(SocketPath, OnlyCreatorRemovesDirectory) {
     ASSERT_TRUE(first.prepare(root, true));
     ASSERT_EQ(lstat(dir.c_str(), &st), 0);
     EXPECT_EQ(st.st_mode & 0777, 0700);
+    // Simulate startup ending before Zenoh binds or removes its lock.
+    EXPECT_EQ(lstat((first.path + ".lock").c_str(), &st), 0);
+    EXPECT_TRUE(S_ISREG(st.st_mode));
     {
       SocketPath other;
       EXPECT_FALSE(other.prepare(root, true));
@@ -88,6 +91,7 @@ TEST(SocketPath, LeavesReplacementsAlone) {
     unlink((dir + suffix).c_str());
   }
   rmdir(dir.c_str());
+  unlink((saved + "/sample.sock.lock").c_str());
   rmdir(saved.c_str());
   EXPECT_EQ(rmdir(root), 0);
 }
