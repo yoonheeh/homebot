@@ -191,6 +191,8 @@ class LiveTest(unittest.TestCase):
             {"width": True},
         ):
             cases.append(pair(5, x=3, depth=change))
+        for message in pair(5, seq=10**100):
+            cases.append([message])
         for invalid in (0, -1, np.nan, np.inf):
             cases.append(pair(5, x=3, pixels=(invalid,)))
         for i, case in enumerate(cases):

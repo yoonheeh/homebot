@@ -123,7 +123,7 @@ def parse(key, raw):
     ):
         raise ValueError("invalid version or stream")
     seq, t = h["seq"], h["device_s"]
-    if type(seq) != int or seq < 0 or not number(t) or not 0 <= t <= 2**53:
+    if type(seq) != int or not 0 <= seq < 2**64 or not number(t) or not 0 <= t <= 2**53:
         raise ValueError("invalid sequence or timestamp")
     return h["stream_id"], seq, t, pose(h) if key == POSE else depth(h, body)
 
