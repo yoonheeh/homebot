@@ -75,6 +75,12 @@ def main(argv=None):
     parser.add_argument(
         "--seconds", type=int, help="Firefly capture duration (default 60)"
     )
+    parser.add_argument(
+        "--calibration",
+        type=Path,
+        metavar="PATH",
+        help="Calibration file for Firefly capture",
+    )
     viewer = parser.add_mutually_exclusive_group()
     viewer.add_argument(
         "--matplotlib", action="store_true", help="Use the 2D plot instead of Rerun"
@@ -86,6 +92,8 @@ def main(argv=None):
         "--trail", action="store_true", help="Show pose history in Rerun"
     )
     args = parser.parse_args(argv)
+    if args.calibration is not None and args.mode != "firefly":
+        parser.error("--calibration is only for firefly")
     if args.trail and args.matplotlib:
         parser.error("--trail is for Rerun. Matplotlib already shows pose history.")
     if args.mode == "firefly" and (args.matplotlib or args.save_rrd or args.trail):
@@ -100,10 +108,13 @@ def main(argv=None):
     if args.mode == "firefly":
         if args.seconds is not None and args.seconds <= 0:
             parser.error("--seconds must be positive")
+        calibration = []
+        if args.calibration is not None:
+            calibration = ["--calibration", str(args.calibration.absolute())]
         os.chdir(ROOT / "third_party/open_vins")
         output = Path(tempfile.mkdtemp(prefix="mapping-")) / "poses.csv"
         print(f"Writing {output}", flush=True)
-        os.execv(
+        return os.execv(
             sys.executable,
             [
                 sys.executable,
@@ -114,6 +125,7 @@ def main(argv=None):
                 str(args.seconds or 60),
                 "--output",
                 str(output),
+                *calibration,
             ],
         )
     if args.seconds is not None:

@@ -1,3 +1,4 @@
+import io
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,49 @@ from unittest.mock import patch
 
 import manual_mapping
 import mapping_replay
+
+
+class CalibrationTest(unittest.TestCase):
+    def test_firefly_paths(self):
+        original = Path.cwd()
+        self.addCleanup(os.chdir, original)
+        for path in (None, "calibration files/device.json", "/tmp/device.json"):
+            os.chdir(original)
+            options = ["--calibration", path] if path else []
+            with (
+                self.subTest(path=path),
+                patch("os.execv") as execute,
+                patch("tempfile.mkdtemp", return_value="/tmp/mock"),
+                patch("sys.stdout", new_callable=io.StringIO),
+            ):
+                manual_mapping.main(["firefly", *options])
+                self.assertEqual(
+                    Path.cwd(), manual_mapping.ROOT / "third_party/open_vins"
+                )
+                execute.assert_called_once()
+                command = execute.call_args.args[1]
+                self.assertEqual(
+                    command[1:4], ["oak_live.py", "--zenoh", "--metric-depth"]
+                )
+                if path:
+                    self.assertEqual(
+                        command[-2:], ["--calibration", str(original / path)]
+                    )
+                else:
+                    self.assertNotIn("--calibration", command)
+
+    def test_rejects_non_capture_modes(self):
+        for mode in ([], ["replay"], ["desktop", "--floor-m", "0"]):
+            with (
+                self.subTest(mode=mode),
+                patch("sys.stderr", new_callable=io.StringIO) as error,
+                patch.object(manual_mapping, "supervise") as run,
+            ):
+                with self.assertRaises(SystemExit) as raised:
+                    manual_mapping.main([*mode, "--calibration", "device.json"])
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn("--calibration is only for firefly", error.getvalue())
+                run.assert_not_called()
 
 
 class ReplayTest(unittest.TestCase):

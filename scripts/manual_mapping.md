@@ -55,6 +55,14 @@ commands, replay messages and child shutdown.
    uv run --no-project --with eclipse-zenoh==1.10.2 --with depthai==3.13.0 --with opencv-python-headless --with numpy python scripts/manual_mapping.py firefly --seconds 60
    ```
 
+   To use a calibration file for the connected OAK, append
+   `--calibration "calibration files/device.json"` to the Firefly command.
+   Replace the example with the actual file on the board. Relative paths
+   start in the directory where you run the launcher. This option requires
+   an `oak_live.py` that accepts `--calibration`. Omit it to keep the
+   capture program’s default calibration. Desktop and replay reject this
+   option. Synthetic poses never use the file.
+
 4. Only with separate motion approval, use an independent terminal for
    `bazel-bin/apps/manual_control/control --mode real` on the board after
    building and deploying [control](../apps/manual_control/BUILD.bazel).
