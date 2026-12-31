@@ -1,0 +1,31 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+[config_setting(
+    name = name,
+    constraint_values = ["@platforms//os:" + os, "@platforms//cpu:" + cpu],
+) for name, os, cpu in [
+    ("mac_arm64", "macos", "aarch64"),
+    ("mac_x86_64", "macos", "x86_64"),
+    ("linux_arm64", "linux", "aarch64"),
+    ("linux_x86_64", "linux", "x86_64"),
+]]
+
+
+cc_binary(
+    name = "peer",
+    srcs = ["peer.cpp"],
+    deps = ["@nlohmann_json//:json"] + select({
+        ":mac_arm64": ["@zenoh_c_mac_arm64//:zenohc"],
+        ":mac_x86_64": ["@zenoh_c_mac_x86_64//:zenohc"],
+        ":linux_arm64": ["@zenoh_c_arm64//:zenohc"],
+        ":linux_x86_64": ["@zenoh_c_linux_x86_64//:zenohc"],
+    }),
+)
+
+sh_test(
+    name = "recovery_test",
+    size = "medium",
+    srcs = ["recovery_test.py"],
+    args = ["$(location :peer)"],
+    data = [":peer", "run.py"],
+)
