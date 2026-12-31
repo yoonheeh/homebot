@@ -1,0 +1,201 @@
+"""Publish OpenVINS live output or replay its CSV, and monitor pose freshness."""
+
+import argparse
+import csv
+import json
+import math
+import os
+import queue
+import subprocess
+import time
+import uuid
+
+KEY = "homebot/openvins/pose/v1"
+HEADER = "device_s,x_m,y_m,z_m,qx,qy,qz,qw,initialized".split(",")
+
+
+def pose(row, stream_id, seq, source):
+    if len(row) != (15 if source == "live" else 9) or row[8] not in ("0", "1"):
+        raise ValueError("Invalid pose row")
+    values = list(map(float, row))
+    q = values[4:8]
+    if not all(map(math.isfinite, values[:8])) or abs(math.hypot(*q) - 1) > 1e-5:
+        raise ValueError("Invalid position, time or quaternion")
+
+    def variance(vector):
+        return (
+            vector
+            if vector and all(math.isfinite(x) and x >= 0 for x in vector)
+            else None
+        )
+
+    return {
+        "version": 1,
+        "stream_id": stream_id,
+        "seq": seq,
+        "source": source,
+        "device_s": values[0],
+        "frame": "openvins_local",
+        "child_frame": "imu",
+        "position_m": values[1:4],
+        "q_global_to_imu_jpl_xyzw": q,
+        "initialized": row[8] == "1",
+        "tracking": "unknown",
+        "position_variance_m2": variance(values[9:12]),
+        "orientation_variance_rad2": variance(values[12:]),
+    }
+
+
+def publish(publisher, file, source):
+    rows = csv.reader(file)
+    if source == "replay" and next(rows, None) != HEADER:
+        raise ValueError("Expected live pose CSV header")
+    stream_id = uuid.uuid4().hex
+    previous = None
+    for seq, row in enumerate(rows):
+        message = pose(row, stream_id, seq, source)
+        stamp = message["device_s"]
+        if previous is not None:
+            if stamp <= previous:
+                raise ValueError("Device time did not advance")
+            if source == "replay":
+                time.sleep(stamp - previous)
+        publisher.put(json.dumps(message, allow_nan=False))
+        previous = stamp
+    if previous is None:
+        raise ValueError("No poses")
+
+
+def live(publisher, output):
+    # Inherit oak_live.py's sensor stdin. OpenVINS logs also use stdout.
+    reader, writer = os.pipe()
+    with os.fdopen(reader) as file:
+        try:
+            process = subprocess.Popen(
+                ["./live", output, "--pose-fd", str(writer)], pass_fds=(writer,)
+            )
+        finally:
+            os.close(writer)
+        with process:
+            try:
+                publish(publisher, file, "live")
+            except BaseException:
+                if process.poll() is None:
+                    process.terminate()
+                raise
+        if process.returncode:
+            raise SystemExit(process.returncode)
+
+
+def valid_pose(message):
+    def vector(value, size):
+        return (
+            isinstance(value, list)
+            and len(value) == size
+            and all(type(x) in (int, float) and math.isfinite(x) for x in value)
+        )
+
+    q = message.get("q_global_to_imu_jpl_xyzw")
+    return (
+        message.get("frame") == "openvins_local"
+        and message.get("child_frame") == "imu"
+        and message.get("source") in ("live", "replay")
+        and isinstance(message.get("initialized"), bool)
+        and message.get("tracking") == "unknown"
+        and vector(message.get("position_m"), 3)
+        and vector(q, 4)
+        and abs(math.hypot(*q) - 1) <= 1e-5
+    )
+
+
+class Monitor:
+    def __init__(self, now):
+        self.last = now
+        self.stream = None
+        self.retired = set()
+        self.stale = False
+
+    def accept(self, message, now):
+        stream = message["stream_id"]
+        seq = message["seq"]
+        stamp = message["device_s"]
+        if (
+            message["version"] != 1
+            or not isinstance(stream, str)
+            or not stream
+            or stream in self.retired
+            or type(seq) is not int
+            or seq < 0
+            or type(stamp) not in (int, float)
+            or not math.isfinite(stamp)
+            or not valid_pose(message)
+        ):
+            return None
+        event = "fresh"
+        if stream == self.stream:
+            if seq <= self.seq or stamp <= self.stamp:
+                return None
+        elif self.stream is not None:
+            self.retired.add(self.stream)
+            event = "restart"
+        self.stream, self.seq, self.stamp = stream, seq, stamp
+        self.last, self.stale = now, False
+        return event
+
+    def expired(self, now, timeout):
+        if not self.stale and now - self.last >= timeout:
+            self.stale = True
+            return True
+        return False
+
+
+def subscribe(session, timeout):
+    samples = queue.Queue()
+    monitor = Monitor(time.monotonic())
+    with session.declare_subscriber(
+        KEY, lambda sample: samples.put((time.monotonic(), sample.payload.to_bytes()))
+    ):
+        print("listening", KEY, flush=True)
+        while True:
+            try:
+                received, payload = samples.get(timeout=min(timeout, 0.1))
+            except queue.Empty:
+                received, payload = time.monotonic(), None
+            if monitor.expired(received, timeout):
+                print("stale", flush=True)
+            if payload is None:
+                continue
+            try:
+                message = json.loads(payload)
+                event = monitor.accept(message, received)
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
+            if event:
+                print(event, json.dumps(message), flush=True)
+
+
+def main():
+    import zenoh
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("live").add_argument("output")
+    commands.add_parser("replay").add_argument("csv")
+    commands.add_parser("subscribe").add_argument("--timeout", type=float, default=1.0)
+    args = parser.parse_args()
+    with zenoh.open(zenoh.Config()) as session:
+        if args.command == "subscribe":
+            if not math.isfinite(args.timeout) or args.timeout <= 0:
+                parser.error("Use a positive timeout in seconds")
+            subscribe(session, args.timeout)
+        else:
+            with session.declare_publisher(KEY) as publisher:
+                if args.command == "live":
+                    live(publisher, args.output)
+                else:
+                    with open(args.csv, newline="") as file:
+                        publish(publisher, file, "replay")
+
+
+if __name__ == "__main__":
+    main()
