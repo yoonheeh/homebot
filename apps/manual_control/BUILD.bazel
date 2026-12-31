@@ -13,8 +13,6 @@ cc_binary(
         "//mechanism/common:telemetry_defs",
         "//mechanism/hal:hardware_impl_lib",
         "//mechanism/hal:hardware_interfaces",
-        "@cppzmq",
-        "@libzmq",
     ],
 )
 

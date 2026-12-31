@@ -7,8 +7,7 @@ cc_library(
     deps = [
         "//mechanism/common:telemetry_defs",
         "//mechanism/hal:hardware_interfaces",
-        "@cppzmq",
-        "@libzmq",
+        "//infrastructure/zenoh:session",
         "@opentelemetry-cpp//api",
     ],
 )

@@ -41,7 +41,7 @@ class DataCollectorCore {
   DataCollectorCore(IDatasetWriter& writer, const std::string& prompt)
       : writer_(writer), prompt_(prompt), frame_count_(0) {}
 
-  // Called when a ZMQ control packet arrives
+  // Called when a Zenoh control sample arrives
   void onControlMessage(float v_left, float v_right) {
     state_.update(v_left, v_right);
   }

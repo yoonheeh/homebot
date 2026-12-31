@@ -3,6 +3,11 @@
 ## Data Collection
 According to [lerobot training guide](https://huggingface.co/docs/lerobot/il_robots), it is recommended to collect at least 50 epsidoes of the same action. 
 Run the camera stream in the background and keep manual control in an interactive terminal.
+
+Run `control` and `data_collector` as the same user on the same host with the same `TMPDIR` (default `/tmp` when unset). Either program can start first. Control publishes `v_left` and `v_right` on the Zenoh key `homebot/control/wheels`. Each camera frame uses the latest received pair, initially zero. Motor output continues even if recording is unavailable.
+
+The publisher listens at `$TMPDIR/homebot-<uid>-wheel/data.sock`. It removes its private directory on normal exit and can recover a complete socket and lock after a crash. A crash during setup or cleanup can leave incomplete files. If control keeps reporting a socket error, stop both programs, verify no other publisher is running and start both with the same new private temporary directory. Leave unknown files and links untouched.
+
 Note: make sure you are on the same local network
 1. Camera streaming
 ```

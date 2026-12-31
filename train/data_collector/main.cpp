@@ -8,6 +8,7 @@
 #include <zmq.hpp>
 
 #include "data_collector/Collector.hpp"
+#include "train/data_collector/wheel_receiver.h"
 
 namespace fs = std::filesystem;
 
@@ -42,31 +43,7 @@ class DiskDatasetWriter : public IDatasetWriter {
 // --- Threads ---
 void control_subscriber_thread(DataCollectorCore& core,
                                std::atomic<bool>& running) {
-  zmq::context_t context(1);
-  zmq::socket_t sub(context, zmq::socket_type::sub);
-  sub.connect("ipc:///tmp/control_command.ipc");
-  sub.set(zmq::sockopt::subscribe, "");
-  zmq::pollitem_t items[] = {{sub, 0, ZMQ_POLLIN, 0}};
-
-  while (running) {
-    zmq::poll(&items[0], 1, std::chrono::milliseconds(100));
-    if (items[0].revents & ZMQ_POLLIN) {
-      zmq::message_t msg;
-      if (sub.recv(msg, zmq::recv_flags::none)) {
-        std::string payload(static_cast<char*>(msg.data()), msg.size());
-        try {
-          size_t l_pos = payload.find("\"v_left\":") + 9;
-          size_t r_pos = payload.find("\"v_right\":") + 10;
-          float l = std::stof(
-              payload.substr(l_pos, payload.find(",", l_pos) - l_pos));
-          float r = std::stof(
-              payload.substr(r_pos, payload.find("}", r_pos) - r_pos));
-          core.onControlMessage(l, r);  // Push to Core
-        } catch (...) {                 /* Handle json parse error */
-        }
-      }
-    }
-  }
+  homebot::receiveWheels(core, running);
 }
 
 void camera_subscriber_thread(DataCollectorCore& core,
