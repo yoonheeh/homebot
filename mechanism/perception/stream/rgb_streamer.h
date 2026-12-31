@@ -8,9 +8,9 @@ class RgbStreamer : public BaseStreamer {
   uint16_t width_, height_;
 
  public:
-  RgbStreamer(zmq::context_t& context, const std::string& endpoint,
-              int stream_fps, uint16_t width, uint16_t height)
-      : BaseStreamer(context, endpoint),
+  RgbStreamer(homebot::Session& session, const std::string& key, int stream_fps,
+              uint16_t width, uint16_t height)
+      : BaseStreamer(session, key),
         stream_fps_(stream_fps),
         width_(width),
         height_(height) {}
@@ -38,18 +38,16 @@ class RgbStreamer : public BaseStreamer {
       std::cout << "RGB Camera ready at " << stream_fps_ << " FPS..."
                 << std::endl;
       while (current_pipeline->isRunning() && !quitEvent) {
-        auto videoIn = videoQueue->get<dai::ImgFrame>();
-        if (videoIn == nullptr) {
+        auto videoIn = videoQueue->tryGet<dai::ImgFrame>();
+        if (!videoIn) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(2));
           continue;
         }
-
-        // Pull the raw BGR byte vector directly from the DepthAI ISP
-        auto raw_data = videoIn->getData();
-
-        // Dump it straight into ZeroMQ
-        zmq::message_t message(raw_data.size());
-        std::memcpy(message.data(), raw_data.data(), raw_data.size());
-        publisher_.send(message, zmq::send_flags::none);
+        const auto& bytes = videoIn->getData();
+        if (!publisher_.send(bytes.data(), bytes.size())) {
+          std::cerr << "Failed to publish rgb frame\n";
+          quitEvent = true;
+        }
       }
     };
   }

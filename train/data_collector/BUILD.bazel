@@ -18,6 +18,7 @@ filesystem_flags = select({
 
 cc_binary(
     name = "data_collector",
+    visibility = ["//mechanism/perception/stream:__pkg__"],
     srcs = [
         "main.cpp",
     ],
@@ -30,8 +31,7 @@ cc_binary(
     deps = [
         ":collector_lib",
         ":wheel_receiver",
-        "@cppzmq",
-        "@libzmq",
+        "//mechanism/perception/stream:camera",
         "@opencv//:imgcodecs",
     ],
 )

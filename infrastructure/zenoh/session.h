@@ -36,6 +36,10 @@ class Session {
     config["scouting"]["gossip"]["enabled"] = false;
     config["transport"]["link"]["protocols"] = {"unixsock-stream"};
     config["transport"]["shared_memory"]["enabled"] = false;
+    // Limit a stalled local handshake so a camera reader can still stop
+    // within one second, including subscription and session cleanup.
+    if (!listen && stream == Stream::Camera)
+      config["transport"]["unicast"]["open_timeout"] = 250;
     auto& link = config[listen ? "listen" : "connect"];
     link["endpoints"] = {"unixsock-stream/" + socket_.endpoint()};
     link["timeout_ms"] = 0;

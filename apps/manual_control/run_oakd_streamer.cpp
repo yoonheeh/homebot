@@ -4,8 +4,8 @@
 #include <iostream>
 #include <memory>
 #include <nlohmann/json.hpp>
-#include <zmq.hpp>
 
+#include "infrastructure/zenoh/session.h"
 #include "mechanism/perception/stream/depth_streamer.h"
 #include "mechanism/perception/stream/rgb_streamer.h"
 
@@ -20,7 +20,12 @@ int main() {
   signal(SIGINT, signalHandler);
 
   // Initialize unified resources
-  zmq::context_t zmq_context(1);
+  homebot::Session session;
+  if (!session.open(homebot::Stream::Camera, homebot::Role::Publisher)) {
+    std::cerr
+        << "Cannot open camera socket. Check TMPDIR and other publishers.\n";
+    return 1;
+  }
   std::shared_ptr<dai::Device> device = std::make_shared<dai::Device>();
   dai::Pipeline pipeline(device);
 
@@ -38,13 +43,12 @@ int main() {
   int rgb_height = config["rgb"]["height"];
   int depth_width = config["depth"]["width"];
   int depth_height = config["depth"]["height"];
-  std::string rgb_ipc = config["pipeline"]["rgb_ipc"];
-  std::string depth_ipc = config["pipeline"]["depth_ipc"];
+  std::string rgb_key = config["pipeline"]["rgb_key"];
+  std::string depth_key = config["pipeline"]["depth_key"];
   uint16_t rgb_fps = config["rgb"]["fps"];
   uint16_t depth_fps = config["depth"]["fps"];
-  RgbStreamer rgb(zmq_context, rgb_ipc, rgb_fps, rgb_width, rgb_height);
-  DepthStreamer depth(zmq_context, depth_ipc, depth_fps, depth_width,
-                      depth_height);
+  RgbStreamer rgb(session, rgb_key, rgb_fps, rgb_width, rgb_height);
+  DepthStreamer depth(session, depth_key, depth_fps, depth_width, depth_height);
 
   rgb.setupPipeline(pipeline);
   depth.setupPipeline(pipeline);

@@ -8,9 +8,9 @@ class DepthStreamer : public BaseStreamer {
   uint16_t width_, height_;
 
  public:
-  DepthStreamer(zmq::context_t& context, const std::string& endpoint,
+  DepthStreamer(homebot::Session& session, const std::string& key,
                 int stream_fps, uint16_t width, uint16_t height)
-      : BaseStreamer(context, endpoint),
+      : BaseStreamer(session, key),
         stream_fps_(stream_fps),
         width_(width),
         height_(height) {}
@@ -49,16 +49,16 @@ class DepthStreamer : public BaseStreamer {
                 << std::endl;
 
       while (current_pipeline->isRunning() && !quitEvent) {
-        auto disparity = disparityQueue->get<dai::ImgFrame>();
-        if (disparity == nullptr) continue;
-
-        // Pull the raw byte vector directly from the DepthAI hardware buffer
-        auto raw_data = disparity->getData();
-
-        // Dump it straight into ZeroMQ (No OpenCV involved!)
-        zmq::message_t message(raw_data.size());
-        std::memcpy(message.data(), raw_data.data(), raw_data.size());
-        publisher_.send(message, zmq::send_flags::none);
+        auto disparity = disparityQueue->tryGet<dai::ImgFrame>();
+        if (!disparity) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(2));
+          continue;
+        }
+        const auto& bytes = disparity->getData();
+        if (!publisher_.send(bytes.data(), bytes.size())) {
+          std::cerr << "Failed to publish depth frame\n";
+          quitEvent = true;
+        }
       }
     };
   }
