@@ -29,3 +29,10 @@ sh_test(
     args = ["$(location :subscribers)"],
     data = [":subscribers", "run.py"],
 )
+
+sh_test(
+    name = "report_test",
+    size = "small",
+    srcs = ["report_test.py"],
+    data = ["report.py", "run.py"],
+)
