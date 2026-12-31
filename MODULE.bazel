@@ -112,3 +112,45 @@ http_archive(
     sha256 = "0fdafdf08cee6f0da361735da159cd6cbe4dfcf351ee578cb0ea9f05ce083b47",
     urls = ["https://github.com/eclipse-zenoh/zenoh-c/releases/download/1.10.2/zenoh-c-1.10.2-aarch64-unknown-linux-gnu-standalone.zip"],
 )
+
+http_archive(
+    name = "zenoh_c_mac_arm64",
+    build_file = "//third_party/zenoh:host.BUILD.bazel",
+    sha256 = "633312653225a83093ce62b4440c96892bf735f29e1cf50355a43ab1c99e9964",
+    urls = ["https://github.com/eclipse-zenoh/zenoh-c/releases/download/1.10.2/zenoh-c-1.10.2-aarch64-apple-darwin-standalone.zip"],
+)
+
+http_archive(
+    name = "zenoh_c_mac_x86_64",
+    build_file = "//third_party/zenoh:host.BUILD.bazel",
+    sha256 = "64eaa7a9ae93c4abb309dc18aef678730f0376c1a6ef6bdf501a3597701880dd",
+    urls = ["https://github.com/eclipse-zenoh/zenoh-c/releases/download/1.10.2/zenoh-c-1.10.2-x86_64-apple-darwin-standalone.zip"],
+)
+
+http_archive(
+    name = "zenoh_c_linux_x86_64",
+    build_file = "//third_party/zenoh:host.BUILD.bazel",
+    sha256 = "d2da2ac370381d553cb6619abe23549966b80207687ebea6de9c4a491fda5f67",
+    urls = ["https://github.com/eclipse-zenoh/zenoh-c/releases/download/1.10.2/zenoh-c-1.10.2-x86_64-unknown-linux-gnu-standalone.zip"],
+)
+
+# Opaque test data for //examples/zenoh:exchange_test. No application install.
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+http_file(
+    name = "zenoh_wheel_mac",
+    sha256 = "e7903cb5d8a28e0056c10e0bc872e07ca6e11463b41013c3bdf05fb586f0c768",
+    urls = ["https://files.pythonhosted.org/packages/32/5b/2ea4d1763458f649efe8da780d800be2ca3bf977532d1c6d8b914df78192/eclipse_zenoh-1.10.2-cp39-abi3-macosx_10_12_x86_64.macosx_11_0_arm64.macosx_10_12_universal2.whl"],
+)
+
+http_file(
+    name = "zenoh_wheel_linux_x86_64",
+    sha256 = "cd3c922c9f018568f9c7c8747f1aad81b646f5d8e98cc24bfa4aa160f35cdb96",
+    urls = ["https://files.pythonhosted.org/packages/8c/cb/f8fe2e8a8cc4129797667429484bf978c9821aca4efe25f5f7b30f7c0fae/eclipse_zenoh-1.10.2-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"],
+)
+
+http_file(
+    name = "zenoh_wheel_linux_arm64",
+    sha256 = "d732e89381c1ad28ee587ad11da4ed2d8b12d985f32d0485658c81b125f4ef9b",
+    urls = ["https://files.pythonhosted.org/packages/d7/77/109bfe0339b16e81fe2f3428dc6098c4d4e7586a2a317b1e91f190a4c023/eclipse_zenoh-1.10.2-cp39-abi3-manylinux_2_28_aarch64.whl"],
+)

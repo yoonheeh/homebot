@@ -23,19 +23,25 @@ Bytes fixture(const std::string& stream) {
 
 bool sendFixture(z_owned_publisher_t& publisher, const Bytes& data) {
   const auto deadline = std::chrono::steady_clock::now() + 10s;
+  bool submitted = false;
   while (std::chrono::steady_clock::now() < deadline) {
     z_matching_status_t status;
     if (z_publisher_get_matching_status(z_loan(publisher), &status) != 0)
       return false;
-    if (status.matching) {
+    // A successful put can leave fragments queued. Keep the session open
+    // until the one-shot receiver drops its subscription after reading.
+    if (submitted && !status.matching) return true;
+    if (!submitted && status.matching) {
       z_owned_bytes_t payload;
       if (z_bytes_copy_from_buf(&payload, data.data(), data.size()) != 0)
         return false;
-      return z_publisher_put(z_loan(publisher), z_move(payload), nullptr) == 0;
+      if (z_publisher_put(z_loan(publisher), z_move(payload), nullptr) != 0)
+        return false;
+      submitted = true;
     }
     std::this_thread::sleep_for(20ms);
   }
-  std::cerr << "No matching subscriber within 10 seconds\n";
+  std::cerr << "Subscriber did not connect and disconnect within 10 seconds\n";
   return false;
 }
 

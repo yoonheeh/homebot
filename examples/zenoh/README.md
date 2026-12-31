@@ -58,6 +58,27 @@ no Rust toolchain and deployment needs no separate libzenohc.so.
 `third_party/zenoh/zenoh.BUILD.bazel` supplies the Linux link libraries,
 including librt for the ARM64 sysroot.
 
+## Test C++ to Python delivery on the host
+
+From the repository root with CPython 3.9+ on PATH, run:
+
+```sh
+bazel test --lockfile_mode=off --nocache_test_results --test_output=all //examples/zenoh:exchange_test
+```
+
+The test is also part of `bazel test //...` and `python3 tools/check_push.py`.
+It starts the real C++ publisher and Python receiver on a private Unix socket
+for each of the three fixtures below. It checks both exits, the receiver's
+confirmation and both saved buffers against the expected bytes. It fails
+on startup, delivery or cleanup errors. No board or running router is needed.
+
+Bazel selects native Zenoh 1.10.2 archives for macOS arm64 or x86_64 and
+Linux x86_64 (glibc 2.17+ for Python) or arm64 (glibc 2.28+ for Python).
+For this test only, `MODULE.bazel` fetches a SHA-256-pinned wheel as test
+data. The test extracts it privately and checks the import path in an isolated
+interpreter. It never installs a package or falls back to a system Zenoh.
+Application Python dependencies remain managed by uv under ADR-001.
+
 ## Check C++ to Python delivery on Firefly
 
 Run this separate example on an isolated Linux ARM64 Firefly with motor
@@ -104,6 +125,9 @@ echo 'd732e89381c1ad28ee587ad11da4ed2d8b12d985f32d0485658c81b125f4ef9b  zenoh.wh
 For each stream, `replay.sh` starts a new Python subscriber, waits for
 `Ready`, then runs the C++ publisher on `homebot/examples/fixtures/<stream>`.
 Each pair uses a fresh private Unix socket with discovery disabled.
+The publisher allows ten seconds for the subscriber to match and disconnect.
+It keeps the session open while the receiver reads the sample. A disconnect
+alone does not prove delivery, so check the receiver output and saved bytes.
 Look for all three lines and a zero exit status.
 
 ```text
