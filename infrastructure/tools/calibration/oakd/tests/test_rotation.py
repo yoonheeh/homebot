@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-import oak_rotation as oak
+from infrastructure.tools.calibration.oakd import rotation as oak
 
 
 def headers():

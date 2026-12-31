@@ -1,14 +1,13 @@
 """Offline checks for the OAK-D calibration commands."""
 
-from io import BytesIO
-from pathlib import Path
 import tempfile
 import unittest
+from io import BytesIO
+from pathlib import Path
 
 import numpy as np
 
-import oak_calibration as cal
-from oak_compare import compare
+from infrastructure.tools.calibration.oakd import calibration as cal
 
 HEADER = b"450 450 320 200 1 0 0 0 0 1 0 0 0 0 1 0\n" * 2
 PAIR = b"\n" * cal.PAIR
@@ -47,12 +46,12 @@ class CalibrationTest(unittest.TestCase):
             + PAIR
             + b"E\n"
         )
-        profile = dict(
-            accel_bias=[1, 0, 0],
-            gyro_bias=[1, 0, 0],
-            accel_scale=[2, 1, 1],
-            T_cam_imu=[np.eye(3, 4).tolist()] * 2,
-        )
+        profile = {
+            "accel_bias": [1, 0, 0],
+            "gyro_bias": [1, 0, 0],
+            "accel_scale": [2, 1, 1],
+            "T_cam_imu": [np.eye(3, 4).tolist()] * 2,
+        }
         for offset, count in [(0.002, 1), (-0.002, 2)]:
             output = BytesIO()
             profile["imu_minus_camera_s"] = offset
@@ -70,22 +69,6 @@ class CalibrationTest(unittest.TestCase):
             cal.replay(BytesIO(data), BytesIO(), profile)
         with self.assertRaises(ValueError):
             list(cal.records(BytesIO(b"F 1\nshort")))
-
-    def test_compare(self):
-        reference = np.array(
-            [[0, 0, 0, 0, 0, 0, 0, 1], [2, 2, 0, 0, 0, 0, 1, 0]], float
-        )
-        measured = reference.copy()
-        measured[1] = [1, 1, 0, 0, 0, 0, 2**-0.5, 2**-0.5]
-        measured[:, 1] += 4
-        factory = measured.copy()
-        factory[1, 1] += 1
-        factory[1, 4:] = [0, 0, 0, 1]
-        before, after = compare(reference, factory, measured)
-        self.assertAlmostEqual(before["position_rmse_m"], 2**-0.5)
-        self.assertAlmostEqual(before["angle_rmse_deg"], 90 * 2**-0.5)
-        self.assertAlmostEqual(after["angle_rmse_deg"], 0)
-        self.assertAlmostEqual(after["position_rmse_m"], 0)
 
 
 if __name__ == "__main__":

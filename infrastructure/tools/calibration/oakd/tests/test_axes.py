@@ -6,7 +6,7 @@ from io import BytesIO
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from oak_axes import check, elevations
+from infrastructure.tools.calibration.oakd.axes import check, elevations
 
 # Synthetic CAM_C has a 90-degree roll relative to CAM_B.
 HEADERS = (

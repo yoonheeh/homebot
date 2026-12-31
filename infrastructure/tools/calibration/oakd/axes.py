@@ -6,8 +6,25 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from oak_calibration import cameras, check_stationary, records
-from oak_compare import load
+if __package__:
+    from .calibration import cameras, check_stationary, records
+else:
+    from calibration import cameras, check_stationary, records
+
+
+def load(path):
+    poses = np.loadtxt(path, delimiter=",", skiprows=1, ndmin=2)
+    if (
+        len(poses) < 2
+        or poses.shape[1] not in (8, 9)
+        or not np.isfinite(poses).all()
+        or np.any(np.diff(poses[:, 0]) <= 0)
+        or not np.allclose(np.linalg.norm(poses[:, 4:8], axis=1), 1, atol=1e-4)
+    ):
+        raise ValueError(
+            f"{path}: expected ordered, finite poses with unit quaternions"
+        )
+    return poses
 
 
 def elevation(camera, up):

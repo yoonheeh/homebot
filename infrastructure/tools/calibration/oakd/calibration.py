@@ -186,10 +186,13 @@ def main():
             cmd.add_argument("profile", type=Path)
     args = parser.parse_args()
     if args.command == "record":
-        import oak_live
+        if __package__:
+            from .capture import capture, dai
+        else:
+            from capture import capture, dai
 
-        with args.file.open("xb") as out, oak_live.dai.Pipeline() as pipeline:
-            oak_live.capture(pipeline, out, args.seconds)
+        with args.file.open("xb") as out, dai.Pipeline() as pipeline:
+            capture(pipeline, out, args.seconds)
     elif args.command == "fit":
         print(json.dumps(fit(args.faces, args.gravity), indent=2))
     elif args.command == "allan":

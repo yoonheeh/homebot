@@ -9,7 +9,10 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from oak_calibration import cameras, check_stationary, records
+if __package__:
+    from .calibration import cameras, check_stationary, records
+else:
+    from calibration import cameras, check_stationary, records
 
 
 def geometry(headers):

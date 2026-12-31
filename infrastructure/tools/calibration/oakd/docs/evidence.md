@@ -12,10 +12,10 @@ all acceleration axes by one positive scale cannot change these angles.
 Neither the source of the disagreement nor a replacement rotation can be
 identified from that observation alone. No measured correction is applied.
 
-Run from this directory:
+Run from the repository root:
 
 ```sh
-uv run --no-project --with numpy --with scipy python -B -m unittest oak_axes_test oak_calibration_test
+uv run --no-project --with numpy --with scipy --with opencv-python-headless python -B -m unittest discover -s infrastructure/tools/calibration/oakd/tests
 ```
 
 The rounded startup fixture reproduces the CAM_B discrepancy. Synthetic
@@ -25,24 +25,24 @@ including a nonzero initial heading and equivalent opposite quaternion
 signs. Reversing either the predicted gyro or pose turn must fail. The
 tests also cover double rotation, incorrect elevation and missing coverage.
 
-These are offline checks. The physical checks in the [pre-drive procedure](README.md#check-camera-elevation-and-turn-direction-before-driving)
+These are offline checks. The physical checks in the [pre-drive procedure](../README.md#check-camera-elevation-and-turn-direction-before-driving)
 remain outstanding.
 
 ## What we tested on the tilt recording
 
-The original 65-second capture used `oak_live.capture()` with extra flow
+The original 65-second capture used the capture function now in `capture.py` with extra flow
 logging. The first fit was a one-off Python analysis. To repeat it with
-`oak_rotation.py`, use the following command from `third_party/open_vins`
+`rotation.py`, use the following command from `infrastructure/tools/calibration/oakd`
 with the original private recording as `$run/fit.bin`. These timestamps
 apply only to that recording.
 
 ```sh
 uv run --no-project --with numpy --with scipy --with opencv-python-headless \
-  python -B oak_rotation.py "$run/fit.bin" --start 31.9 --end 38 --still-end 10 > "$run/rotation.json"
+  python -B rotation.py "$run/fit.bin" --start 31.9 --end 38 --still-end 10 > "$run/rotation.json"
 ```
 
 For this diagnostic only, we used the same tilt data as both `fit.bin` and
-`motion.bin` in the [replay steps](README.md#replay-a-recording).
+`motion.bin` in the [replay steps](../../../../../third_party/open_vins/README.md#replay-an-oak-d-recording).
 Keep those inputs separate for an actual validation. We did not run Kalibr.
 
 1. In the 31.9–38 s device-time window, track up to 800 CAM_B corners
@@ -82,7 +82,7 @@ Euclidean distance between XYZ positions to reproduce these diagnostics.
 | Distance from the last pose before 30 s to the final pose | 121.57 mm | 7.70 mm |
 
 To reproduce the table from the replay binaries and CSVs, use the
-following snippet from the same directory. The time windows are specific
+following snippet from `infrastructure/tools/calibration/oakd`. The time windows are specific
 to this recording. Pick stationary windows from the log for any other run.
 
 ```sh
@@ -91,8 +91,8 @@ import sys
 from pathlib import Path
 import numpy as np
 from scipy.spatial.transform import Rotation
-from oak_calibration import cameras
-from oak_axes import elevation
+from calibration import cameras
+from axes import elevation
 
 run = Path(sys.argv[1])
 for name, stream in [("baseline", "motion.bin"), ("candidate", "candidate.bin")]:
