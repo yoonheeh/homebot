@@ -72,7 +72,11 @@ class NativeView:
         self.resets = 0
         side = [rrb.TextDocumentView(origin="/status", name="Live status")]
         if depth:
-            side.append(rrb.Spatial2DView(origin="/depth", name="Camera depth (m)"))
+            side.append(
+                rrb.Spatial2DView(
+                    origin="/depth", name="Camera depth · 0–5 m", titlebar=True
+                )
+            )
             side.append(rrb.Spatial3DView(origin="/camera", name="Camera points (m)"))
         layout = rrb.Blueprint(
             rrb.Horizontal(
@@ -80,8 +84,8 @@ class NativeView:
                     rrb.Spatial3DView(origin="/local", name="OpenVINS local (m)"),
                     rrb.Spatial2DView(origin="/map", name="Top down · +X right, +Y up"),
                 ),
-                rrb.Vertical(*side),
-                column_shares=[3, 1],
+                rrb.Vertical(*side, row_shares=[3, 5, 3] if depth else None),
+                column_shares=[3, 2] if depth else [3, 1],
             )
         )
         rr.init("homebot_live_map", strict=True)
@@ -158,7 +162,15 @@ class NativeView:
                 )
             ):
                 self.depth = item
-                rr.log("depth", rr.DepthImage(pixels, meter=1, depth_range=[0, 5]))
+                rr.log(
+                    "depth",
+                    rr.DepthImage(
+                        pixels,
+                        meter=1,
+                        depth_range=[0, 5],
+                        magnification_filter=rr.components.MagnificationFilter.Nearest,
+                    ),
+                )
                 points = _cloud(pixels, m["intrinsics"])
                 rr.log(
                     "camera/points",
@@ -173,6 +185,9 @@ class NativeView:
         ]
         if self.show_depth:
             lines.append(_age("Depth", now, self.depth[0] if self.depth else None))
+            if self.depth:
+                height, width = self.depth[2].shape
+                lines.append(f"Depth input: {width} × {height} pixels")
         if trail.last is not None:
             p = trail.current
             heading = "undefined" if p.heading is None else f"{p.heading:.1f}°"

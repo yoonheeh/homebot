@@ -46,6 +46,7 @@ def check(path, current_only=False, calibrated=False):
         points = _cloud(view.depth[2], metadata["intrinsics"])
         assert len(points) == 5
         np.testing.assert_allclose(points[-1], [5 / 3, 0, 5])
+        assert "Depth input: 3 × 2 pixels" in view.status
         assert "Uninitialized" in view.status
         s.receive(0.2, message(2))
         s.receive(0.3, message(3, q_global_to_imu_jpl_xyzw=[0, 0, 2**-0.5, 2**-0.5]))
