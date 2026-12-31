@@ -375,3 +375,87 @@ common timestamps for paired comparisons. Do not correct the export again.
    measurements and their uncertainty. Score proposed matches against
    marked revisits, including missed visits and false matches elsewhere.
    A physical revisit alone does not establish a detected loop closure.
+
+## Compare two grid resolutions on identical inputs
+
+Use the recorder and comparison branches together. From the repository root
+in Bash, extract the mapper from #106 and the optional Rerun reader from #103
+into a temporary directory. These commands leave your checkout unchanged.
+They use the grid freshness threshold of 0.5 seconds from the viewer at
+`1cca794`. The viewer itself is unnecessary.
+
+```sh
+umask 077
+work=$(mktemp -d)
+stage="$work/modules"
+mkdir "$stage"
+git fetch origin 852609a92dec614bd5e266bff646316dfd6ce4f5 e0c40598bca0aad7125eef1a6eafe2c9bf643435
+git archive 852609a mapping | tar -x -C "$stage"
+git archive e0c4059 scripts/check_mapping_replay.py | tar -x -C "$stage"
+bazel build --lockfile_mode=off -c opt //third_party/open_vins:live
+cp bazel-bin/third_party/open_vins/live "$work/live"
+compare_oak() {
+  PYTHONPATH="$stage:$PWD:$PWD/third_party/open_vins" uv run --no-project --python 3.12 \
+    --with numpy --with opencv-python-headless --with eclipse-zenoh==1.10.2 \
+    --with 'rerun-sdk[catalog]==0.47.0' --with psutil python -P "$@"
+}
+compare_oak -m infrastructure.tools.calibration.oakd.synthetic_dataset "$work/run"
+for size in 0.1 0.25; do
+  compare_oak third_party/open_vins/dataset_mapping.py \
+    "$work/run" "$work/map-$size" --live "$work/live" --floor-m -0.4 \
+    --resolution "$size" --rrd
+done
+```
+
+For an actual run substitute the validated directory and an independently
+measured floor height in OpenVINS coordinates. No camera, publisher or motor
+process is used. Omit `--rrd` and the Rerun dependency if you only need
+`poses.csv` and `metrics.json`. The mapper imports Zenoh even for local use.
+Allow temporary space for two replay streams during export.
+
+To verify both recordings, run this in the same shell. The reader starts a
+temporary loopback server. The CSV preserves the exact device seconds and
+initialization flag for each position. Use the Rerun `device_s` timeline
+to correlate positions, depth and grid images.
+
+```sh
+compare_oak - "$work/map-0.1" "$work/map-0.25" <<'PY'
+import json
+import sys
+from pathlib import Path
+from scripts.check_mapping_replay import read_recording
+
+for directory in sys.argv[1:]:
+    root = Path(directory)
+    summary = json.loads((root / "metrics.json").read_text())
+    rows = read_recording(root / "mapping.rrd")
+    for key, column in [
+        ("poses", "/position:Points3D:positions"),
+        ("depths", "/depth:DepthImage:buffer"),
+        ("grids", "/grid:Image:buffer"),
+    ]:
+        count = len(rows[column].drop_null())
+        assert count == summary[key] and count > 0, (key, count)
+        print(directory, key, count)
+PY
+```
+
+Check that `run` and `samples_sha256` agree before comparing the two reports.
+Count raw pairs, emitted frames, pose rows and initialized rows separately.
+Offline replay recomputes depth from the original images for every pose row,
+including rows before visual initialization. Only initialized poses enter
+the mapper. Live worker skips remain in the dataset for comparison.
+Initialization delay and missing startup time start at the first pair.
+After the first grid, stale time counts portions of gaps beyond 0.5 seconds
+through the final pair, in device time. Maximum consecutive position step
+and signed final minus initial Z use initialized poses. Elapsed wall time
+includes validation, export, OpenVINS, depth, mapping and optional recording.
+A run without grids reports missing coverage and exits unsuccessfully.
+
+On one synthetic roll, both resolutions produced 60 pose rows and depth images
+from 80 pairs. Only 17 rows were initialized, yielding 17 grids. The first
+3.15 of 3.95 seconds lacked grids, with zero later stale time. Maximum step
+was 0.238 mm and Z changed by −0.00098 mm. Host elapsed times were 2.20 s
+and 2.11 s respectively. Single runs cannot establish a speed advantage.
+This fixture does not translate or revisit a location. It cannot test
+return error, actual wheel motion, false loop matches or live latency.
