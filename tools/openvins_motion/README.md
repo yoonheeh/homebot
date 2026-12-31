@@ -74,3 +74,86 @@ the nominal 1/15 s frame period. Missing exposures can affect both files.
 A null estimate means no pose at that stop. A null flow summary means no
 frames had ten tracks. Neither establishes zero motion. These checks cannot
 establish continuous tracking between observations.
+
+## Decide whether a calibration meets measured limits
+
+Use `accept.py` for paired replays. It needs NumPy, SciPy and the three
+reviewed Python sources in #82 at commit `a267ee5`. From this directory
+point to a trusted copy of that checkout. No board connection is needed.
+
+```sh
+export OAK_AXES=/path/to/gh-82-oakd-imu-calibration/third_party/open_vins
+python3 -B "$OAK_AXES/oak_axes_test.py"
+python3 -B -m unittest -v
+python3 -B accept.py survey.json --axes "$OAK_AXES" > report.json
+```
+
+Without `OAK_AXES` the paired fixture tests skip. Without the pinned
+sources or their dependencies the report cannot pass. The existing
+`analyze.py` command still works on its own.
+
+### Minimum capture checklist
+
+1. Copy [example.json](example.json). All paths are relative to the
+   manifest. Record original and candidate calibration IDs and the lowercase
+   SHA-256 of every recording used to fit them (`shasum -a 256 file.bin`).
+   The fit run, fitted −7.7° and rough 5–10° downward tilt are diagnostic
+   only. Survey optical elevation independently for each camera. Positive
+   points up. Fill `elevation_deg` with [degrees, absolute uncertainty].
+2. Agree on limits before opening validation data. The example proposes
+   10 mm drift over each 60 s hold, 50 mm error at 1 m and on return,
+   3° error for each ±90° yaw and 2° for a 20° pitch. These are configurable
+   engineering proposals. Supply the missing elevation, clock uncertainty,
+   maximum frame interval, maximum successive position change and repeat
+   spread limits from the intended use. Set `frozen` only after agreement.
+3. Under the supervision and permission requirements above, collect at
+   least three independent trials on the same device and unchanged mount.
+   Give each its own survey ID, raw binary digest and files. Retain raw
+   stereo and IMU recordings, motion CSV and survey notes. Use #82 to replay
+   each recording with both calibrations. Save both binaries and separate
+   pose CSVs. The tool compares frame times and stereo image digests.
+   Keep the source logs to verify which calibration produced each CSV.
+4. Record an initial rest of at least 400 IMU samples through the first
+   pose. Mark its end with `bias_end_s`. Allow initialization motion, then
+   start a separate stationary baseline after a full visual update. Record
+   eight stops in order. Each array uses the seven columns of
+   [stops.csv](stops.csv), including both positive uncertainty bounds.
+   Survey the IMU origin, accounting for pivot offsets. Use the horizontal
+   projection of CAM_B forward as starting +X. Verify the mapping from
+   survey time to device seconds independently, retaining the sync events.
+   Supply its positive worst error in `time_bound_s` and include timing,
+   mounting and origin errors in all reference bounds.
+5. Mark `start` and `still` around the first hold, `forward` after straight
+   travel, `left` after positive yaw, `right` after undoing yaw, `home` after
+   returning, `rest` after the final hold and `pitch` after pitching up.
+   Use continuous signed survey headings. Independently confirm both holds.
+   For each camera supply `turns_deg` arrays [rx, ry, rz, angular uncertainty]
+   for forward→left, left→right and rest→pitch. Measure the right-hand
+   rotation vector in that camera's starting axes using a fixed target.
+   Account for pitch when expressing chassis yaw. The tool requires
+   approximately opposite yaw vectors and a distinct pitch axis.
+6. Set the survey, held-out, timing and stationary flags only when supported
+   by observations. Duplicate the trial object for each actual run. A
+   declaration cannot prove independence, clock alignment or file provenance.
+   Do not fill missing measurements with targets. Keep the manifest and
+   recordings alongside the JSON report.
+
+### Read the verdict
+
+Exit 0 means pass, 1 means fail and 2 means inconclusive. Inspect each
+trial's original and candidate checks, route measurements and candidate
+minus original error deltas. Acceptance uses absolute candidate limits.
+The report compares both gyro and pose rotations with independent vectors.
+It scores the worst excursion from the first pose of each stationary hold.
+Repeat spread is the range of error magnitudes across trials, with the
+two largest uncertainty bounds added. Opposite errors of equal size have
+zero magnitude spread, so also inspect signed headings and positions.
+
+An upper bound at or below the limit passes. A lower bound above it fails.
+Overlap, missing limits, incomplete coverage and ambiguous observations
+are inconclusive. A supported failure remains visible alongside missing
+checks. Unpaired, reused fit or unverified trials are diagnostic only.
+A missing binary can still allow diagnostic route comparisons when an
+independently verified unit vector `forward_imu` is supplied in that replay
+object. Inspect image displacement and gyro peaks for consistency on each
+leg. Neither can serve as an independent distance measurement.
