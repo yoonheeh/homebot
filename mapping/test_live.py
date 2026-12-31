@@ -424,3 +424,67 @@ class LiveTest(unittest.TestCase):
             self.assertEqual(hits, {(1, 21)} if t else set())
             self.assertTrue(all(x == 1 for x, y in free))
             self.assertEqual(m.previous.nbytes, m.cells.nbytes)
+
+    def test_camera_height_pause_and_recovery(self):
+        m = live.Mapper(-0.293)
+
+        def frame(t, z, distance=1):
+            return pair(
+                t,
+                pose={"position_m": [0.125, 0, z]},
+                pixels=(distance,) * 5,
+                depth={"width": 1, "height": 5, "intrinsics": [10, 10, 0, 2]},
+            )
+
+        first = feed(m, frame(1, 0))
+        self.assertTrue(first)
+        self.assertFalse(first[0][1][0])
+        before = m.cells.copy()
+        with self.assertLogs(live.logger, level="WARNING") as logs:
+            for t, now in [(2, 0.1), (3, 0.2), (4, 5.2)]:
+                self.assertFalse(feed(m, frame(t, -0.332), now))
+                np.testing.assert_array_equal(m.cells, before)
+            self.assertEqual(len(logs.records), 2)
+            for value in ("-0.332", "-0.293", "-0.243", "0.707"):
+                self.assertIn(value, logs.output[0])
+            resumed = feed(m, frame(5, 0), 5.3)
+            self.assertEqual(resumed[0][0]["device_s"], 5)
+            self.assertFalse(resumed[0][1][0])
+            self.assertEqual(len(logs.records), 3)
+            self.assertIn("resumed", logs.output[-1])
+            self.assertIn("0.000", logs.output[-1])
+            self.assertTrue(feed(m, frame(6, 0), 5.4)[0][1][0])
+        # A clear ray before invalid height must not combine with one after it.
+        self.assertIn((1, 11), feed(m, frame(7, 0, 2), 6)[0][1][0])
+        self.assertFalse(feed(m, frame(8, -0.332, 2), 6.1))
+        self.assertIn((1, 11), feed(m, frame(9, 0, 2), 6.2)[0][1][0])
+        self.assertNotIn((1, 11), feed(m, frame(10, 0, 2), 6.3)[0][1][0])
+
+    def test_missing_depth_breaks_confirmation(self):
+        m = live.Mapper(0)
+        for t, now in ((1, 0), (3, 0.1), (4, 2), (5, 2.1)):
+            result = feed(
+                m,
+                pair(
+                    t,
+                    pixels=(1,) * 5,
+                    depth={"width": 1, "height": 5, "intrinsics": [10, 10, 0, 2]},
+                ),
+                now,
+            )
+            self.assertEqual(bool(result[0][1][0]), t == 5)
+
+    def test_height_uses_camera_center_and_waits_for_usable_data(self):
+        m = live.Mapper(-0.293)
+        transform = scene()["imu_to_camera"].astype(float)
+        transform[1, 3] = 0.3
+        with self.assertLogs(live.logger, level="WARNING") as logs:
+            self.assertFalse(
+                feed(m, pair(1, depth={"imu_to_camera": transform.tolist()}))
+            )
+            self.assertIn("0.800", logs.output[0])
+            # Camera height recovered, but the only return is below the floor.
+            self.assertFalse(feed(m, pair(2, depth={"intrinsics": [4, 4, 0, -2]})))
+            self.assertFalse(any("resumed" in line for line in logs.output))
+            self.assertTrue(feed(m, pair(3)))
+            self.assertIn("resumed", logs.output[-1])

@@ -133,8 +133,6 @@ def parse(key, raw):
 
 def dense_observations(image, intrinsics, center, rotation, resolution, floor):
     """Count each cell once per exposure, regardless of the number of rays."""
-    if not floor + 0.05 <= center[2] <= floor + 1:
-        return set(), set()
     v, u = np.nonzero((image > 0) & (image <= 5))
     z = image[v, u]
     fx, fy, cx, cy = intrinsics
@@ -174,6 +172,10 @@ class Mapper:
         side = round(20 / resolution)
         self.cells = np.zeros((side, side), np.uint8)
         self.previous = np.zeros_like(self.cells)
+        self.previous_seq = None
+        self.previous_time = None
+        self.next_height_warning = -math.inf
+        self.height_warning_active = False
         self.stream = None
         self.retired = set()
         self.pending = {}
@@ -232,18 +234,32 @@ class Mapper:
             self.pending[t] = (key, now, value)
             return None
         return (
-            self.integrate(t, value, match[2])
+            self.integrate(t, value, match[2], now)
             if key == POSE
-            else self.integrate(t, match[2], value)
+            else self.integrate(t, match[2], value, now)
         )
 
-    def integrate(self, t, imu, data):
+    def integrate(self, t, imu, data, now):
         transform = data["imu_to_camera"]
         rotation = imu[1] @ transform[:, :3].T
         center = imu[0] - rotation @ transform[:, 3]
         image = data["depth_m"][0]
         scan = image.shape[0] == 1
-        if scan:
+        low, high = self.floor + 0.05, self.floor + 1
+        if not low <= center[2] <= high:
+            if now >= self.next_height_warning:
+                logger.warning(
+                    "Grid updates paused: camera Z %.3f m outside [%.3f, %.3f] m "
+                    "(floor %.3f m). Check pose and floor height.",
+                    center[2],
+                    low,
+                    high,
+                    self.floor,
+                )
+                self.next_height_warning = now + 5
+                self.height_warning_active = True
+            hits, free = set(), set()
+        elif scan:
             # A one-row range scan cannot supply vertical support.
             hits, free, _ = replay(data, {t: imu}, self.resolution, self.floor)
         else:
@@ -251,9 +267,19 @@ class Mapper:
                 image, data["intrinsics"], center, rotation, self.resolution, self.floor
             )
         if not hits and not free:
+            self.previous.fill(0)
             if not self.pending:
                 self.candidate = None
             return None
+        if self.height_warning_active:
+            logger.warning(
+                "Grid updates resumed: camera Z %.3f m within [%.3f, %.3f] m (floor %.3f m).",
+                center[2],
+                low,
+                high,
+                self.floor,
+            )
+            self.height_warning_active = False
         side = len(self.cells)
         if self.candidate:
             if self.stream:
@@ -272,6 +298,14 @@ class Mapper:
                 xy = np.array(list(points)) - self.origin
                 x, y = xy[((xy >= 0) & (xy < side)).all(axis=1)].T
                 observed[y, x] = label
+        # A rejected, dropped or expired depth frame breaks both streaks.
+        # Pose sequence numbers advance independently at a higher rate.
+        if self.previous_seq is not None and (
+            data["seq"] != self.previous_seq + 1 or now - self.previous_time > 1
+        ):
+            self.previous.fill(0)
+        self.previous_seq = data["seq"]
+        self.previous_time = now
         repeated = observed == self.previous
         self.cells[(observed == 1) & ((self.cells == 0) | repeated)] = 1
         self.cells[(observed == 2) & (scan | repeated)] = 2
