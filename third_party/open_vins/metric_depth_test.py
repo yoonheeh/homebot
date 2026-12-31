@@ -7,6 +7,7 @@ import sys
 import threading
 import unittest
 from datetime import timedelta
+from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
 import cv2
@@ -17,6 +18,12 @@ import pose_stream
 
 with patch.dict(sys.modules, depthai=MagicMock()):
     import oak_live
+
+    if Path(__file__).with_name("capture.py").is_file():
+        from capture import capture
+    else:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        from infrastructure.tools.calibration.oakd.capture import capture
 
 K = np.array([[400.0, 0, 320], [0, 400, 200], [0, 0, 1]])
 D = np.zeros(5)
@@ -141,7 +148,7 @@ class DepthTest(unittest.TestCase):
             stop.exists.side_effect = [False, False, True]
             pipe = io.BytesIO()
             with patch("builtins.print"):
-                oak_live.capture(pipeline, pipe, 10, stop_file=stop, depth=worker)
+                capture(pipeline, pipe, 10, stop_file=stop, depth=worker)
             self.assertEqual(pipeline.create.call_count, 3)
             return pipe.getvalue()
 

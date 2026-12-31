@@ -1,0 +1,17 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+cc_library(
+    name = "zenohc",
+    srcs = ["lib/libzenohc.a"],
+    hdrs = glob(["include/*.h"]),
+    includes = ["include"],
+    linkopts = select({
+        "@platforms//os:macos": [
+            "-framework CoreFoundation",
+            "-framework Security",
+            "-framework SystemConfiguration",
+        ],
+        "@platforms//os:linux": ["-ldl", "-lpthread", "-lm", "-lrt"],
+    }),
+    visibility = ["//visibility:public"],
+)

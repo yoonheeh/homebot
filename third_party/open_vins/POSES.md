@@ -63,7 +63,8 @@ Late subscribers can miss the beginning of a run.
 ## Publish during capture
 
 Follow the [Firefly build and reservation instructions](README.md#live-stereo-and-imu-on-firefly).
-Copy `pose_stream.py` alongside `oak_live.py` and `live`. Start the subscriber
+For standalone capture, copy `infrastructure/tools/calibration/oakd/capture.py`
+and `pose_stream.py` alongside `oak_live.py` and `live`. Start the subscriber
 first. Use a fresh CSV filename on each run.
 
 ```sh
@@ -83,7 +84,9 @@ For example, the last sample from a host test with synthetic rotation was
 
 ## Publish synchronized metric depth
 
-Copy `metric_depth.py` alongside the three capture files above. Add
+For standalone deployment, copy `metric_depth.py` alongside `live`,
+`oak_live.py`, `pose_stream.py` and the matching `capture.py` from
+`infrastructure/tools/calibration/oakd/` in this checkout. Add
 `--metric-depth` to the `oak_live.py --zenoh` command. Optionally pass
 `--connect tcp/HOST:PORT` to make both publishers Zenoh clients with
 multicast discovery disabled.

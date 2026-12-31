@@ -1,0 +1,7 @@
+device_s,tracks,dx_px,dy_px,distance_px,peak_gyro_rad_s
+10,0,nan,nan,nan,0.01
+11,50,0,0,0,0.01
+11.5,0,nan,nan,nan,0.05
+12,30,5,0,5,0.04
+13,40,20,0,20,2
+14,35,-8,0,8,1
