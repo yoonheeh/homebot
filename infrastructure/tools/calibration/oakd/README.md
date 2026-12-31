@@ -330,6 +330,47 @@ sequence and timestamp order, IMU coverage indices and output selections.
 Inspect `streams` for missing sequences and maximum gaps, `rejected_images`
 for pairing failures and `clipped_pairs` for missing corrected IMU coverage.
 
+### Reload a private recording from another worktree
+
+Keep a named directory under `~/.local/state/homebot/datasets` on your Mac.
+Each name must start with a letter or digit and may also include dots,
+underscores and hyphens. For example, to save an existing completed run,
+set `source_run` to the folder containing `dataset/manifest.json` and
+`dataset/samples`. Copy the whole run so its logs stay with it.
+
+```sh
+umask 077
+source_run=/path/to/completed/run
+library="$HOME/.local/state/homebot/datasets"
+mkdir -p "$library"
+mkdir "$library/first-loop" && cp -R "$source_run/." "$library/first-loop/"
+```
+
+From any checkout containing this script, run the following command.
+It builds OpenVINS with Bazel, uses uv to export the recording with its
+saved calibration, and replays it without a camera or robot. Export
+checks both dataset digests. Allow space for two temporary streams
+roughly the size of the original recording.
+
+```sh
+scripts/replay_oak_dataset.sh first-loop
+```
+
+Each invocation prints a new private directory under
+`~/.local/state/homebot/replays`. Look there for `poses.csv` and
+`openvins.log`. The script removes the temporary binary on exit.
+An incomplete export or failed estimator run does not produce a final CSV.
+Keep the original poses for comparison. Different builds can produce
+different initialization times and pose estimates from the same inputs.
+Compare shared device timestamps and check the initialization flag before
+measuring position differences.
+
+Set `HOMEBOT_DATASETS` to use another library. Relative paths resolve from
+the repository root. Git ignores `/datasets/` there for local scratch copies.
+Keep recordings, device identifiers, profiles and replay output private.
+The library is shared by worktrees on this machine. Git cannot restore
+these files on another machine, so back them up separately.
+
 ### Read version 1
 
 `manifest.json` describes the run, versions, settings, links and geometry.
