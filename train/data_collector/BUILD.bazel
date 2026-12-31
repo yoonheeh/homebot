@@ -1,3 +1,4 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 load("//scripts:deploy.bzl", "deploy")
 
@@ -28,6 +29,7 @@ cc_binary(
     linkstatic = True,
     deps = [
         ":collector_lib",
+        ":wheel_receiver",
         "@cppzmq",
         "@libzmq",
         "@opencv//:imgcodecs",
@@ -48,4 +50,34 @@ cc_test(
 deploy(
     name = "deploy_data_collector",
     binary = ":data_collector",
+)
+
+cc_library(
+    name = "wheel_receiver",
+    hdrs = ["wheel_receiver.h"],
+    deps = ["//infrastructure/zenoh:session"],
+)
+
+cc_binary(
+    name = "wheel_peer",
+    testonly = True,
+    srcs = ["tests/wheel_peer.cpp"],
+    deps = [
+        ":wheel_receiver",
+        "//infrastructure/zenoh:session",
+    ],
+)
+
+sh_test(
+    name = "wheel_test",
+    size = "medium",
+    srcs = ["tests/wheel_test.py"],
+    args = [
+        "$(location //apps/manual_control:control)",
+        "$(location :wheel_peer)",
+    ],
+    data = [
+        ":wheel_peer",
+        "//apps/manual_control:control",
+    ],
 )

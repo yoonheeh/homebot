@@ -6,10 +6,14 @@
 #include <termios.h>
 #include <unistd.h>
 
+#include <atomic>
+#include <chrono>
+#include <cstdio>
 #include <string>
-#include <zmq.hpp>
+#include <thread>
 
 #include "hardware_interfaces.h"
+#include "infrastructure/zenoh/session.h"
 #include "mechanism/common/telemetry.h"
 #include "serial_motor_driver.h"
 
@@ -63,20 +67,77 @@ class IsaacSimMotorDriver : public IMotorDriver {
   struct sockaddr_in server_addr_ {};
 };
 
-// ZeroMQ Publisher
-class ZmqTelemetryPublisher : public ITelemetryPublisher {
+// Recording is optional. The control loop never opens a session, allocates a
+// message or waits for a subscriber. A slow sender skips superseded commands.
+class WheelTelemetryPublisher : public ITelemetryPublisher {
  public:
-  ZmqTelemetryPublisher(zmq::socket_t& socket) : socket_(socket) {}
+  WheelTelemetryPublisher() noexcept {
+    try {
+      worker_ = std::thread([this] {
+        try {
+          run();
+        } catch (...) {
+          std::fputs("Wheel recording stopped\n", stderr);
+        }
+      });
+    } catch (...) {
+      std::fputs("Cannot start wheel recording\n", stderr);
+    }
+  }
 
-  void publishAction(float left_rad_sec, float right_rad_sec) override {
-    std::string payload = "{\"v_left\": " + std::to_string(left_rad_sec) +
-                          ", \"v_right\": " + std::to_string(right_rad_sec) +
-                          "}";
-    zmq::message_t message(payload.size());
-    std::memcpy(message.data(), payload.data(), payload.size());
-    socket_.send(message, zmq::send_flags::none);
+  ~WheelTelemetryPublisher() override {
+    stop_ = true;
+    if (worker_.joinable()) worker_.join();
+  }
+
+  void publishAction(float left, float right) noexcept override {
+    latest_.store({left, right});
+    pending_ = true;
   }
 
  private:
-  zmq::socket_t& socket_;
+  struct Pair {
+    float left, right;
+  };
+  static_assert(std::atomic<Pair>::is_always_lock_free);
+  std::atomic<Pair> latest_{Pair{}};
+  std::atomic<bool> pending_{false}, stop_{false};
+  std::thread worker_;
+
+  void run() {
+    using namespace homebot;
+    bool warned = false;
+    while (!stop_) {
+      Session session;
+      if (session.open(Stream::Wheel, Role::Publisher)) {
+        publish(session);
+        return;
+      }
+      if (!warned) {
+        std::fputs("Cannot open wheel recording socket, retrying\n", stderr);
+        warned = true;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+  }
+
+  void publish(homebot::Session& session) {
+    z_view_keyexpr_t key;
+    if (z_view_keyexpr_from_str(&key, homebot::kWheelKey) != 0) return;
+    z_put_options_t options;
+    z_put_options_default(&options);
+    options.congestion_control = Z_CONGESTION_CONTROL_DROP;
+    while (!stop_) {
+      if (!pending_.exchange(false)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        continue;
+      }
+      auto pair = latest_.load();
+      auto json = "{\"v_left\": " + std::to_string(pair.left) +
+                  ", \"v_right\": " + std::to_string(pair.right) + "}";
+      z_owned_bytes_t payload;
+      if (z_bytes_copy_from_str(&payload, json.c_str()) == 0)
+        z_put(z_loan(session.handle), z_loan(key), z_move(payload), &options);
+    }
+  }
 };

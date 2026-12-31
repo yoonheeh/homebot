@@ -88,13 +88,9 @@ int main(int argc, char* argv[]) {
               << sim_port << "\n";
   }
 
-  zmq::context_t context(1);
-  zmq::socket_t zmq_pub(context, zmq::socket_type::pub);
-  zmq_pub.bind("ipc:///tmp/control_command.ipc");
-
   RawTerminalGuard terminal_guard;  // Sets raw terminal mode, cleans up on exit
   KeyboardInput keyboard;
-  ZmqTelemetryPublisher telemetry(zmq_pub);
+  WheelTelemetryPublisher telemetry;
 
   // Bind TeleopController to selected motor driver implementation
   TeleopController robot(keyboard, *motors, telemetry);
