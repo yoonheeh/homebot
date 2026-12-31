@@ -247,6 +247,23 @@ into the same temporary directory on the board. From there run
 For IMU alignment and profile generation, follow the
 [OAK-D calibration guide](../../infrastructure/tools/calibration/oakd/README.md).
 
+To apply a saved profile, append `--calibration rotation.json` to the
+`oak_live.py` command. This also works with `--zenoh --metric-depth`.
+Use a profile from this device. Startup prints the selected file, biases,
+scales, time offset and camera matrices. Invalid profiles stop the run.
+Omit the flag to restore device settings. Nothing writes to EEPROM.
+
+The two `T_cam_imu` matrices map IMU coordinates to cameras B and C in
+metres. They replace both OpenVINS transforms and determine the stereo
+baseline and rectified depth transform. A bias-only profile without those
+matrices retains device geometry. Intrinsics and distortion come from the
+device. As in offline replay, capture subtracts gyro and acceleration
+biases in rad/s and m/s², scales acceleration, and subtracts
+`imu_minus_camera_s` from IMU times. Both outputs keep left mid-exposure
+times and omit pairs outside strict corrected IMU coverage. This can
+delay frames or clip either end. Surveyed trials are still needed to
+measure physical accuracy.
+
 Use a new output filename for each run. The executable overwrites the CSV.
 Keep the camera still facing a textured scene until the first pose appears.
 Then slowly rotate it by hand and return it to the original position to

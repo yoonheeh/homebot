@@ -1,11 +1,76 @@
 """Write OAK-D Lite stereo images and raw BMI270 measurements to a binary stream."""
 
+import json
 import time
 from collections import deque
 
 import cv2
 import depthai as dai
 import numpy as np
+
+
+class Profile:
+    """Live equivalent of calibration.replay, also usable in standalone capture."""
+
+    def __init__(self, path):
+        data = json.loads(path.read_text())
+        if not isinstance(data, dict):
+            raise TypeError("Expected a calibration object")
+
+        def numbers(key, shape):
+            values = np.asarray(data.get(key))
+            if (
+                values.shape != shape
+                or values.dtype.kind not in "iuf"
+                or not np.isfinite(values).all()
+            ):
+                raise ValueError(f"Expected finite {key} with shape {shape}")
+            return values.astype(float)
+
+        self.bias = np.r_[numbers("gyro_bias", (3,)), numbers("accel_bias", (3,))]
+        self.scale = numbers("accel_scale", (3,))
+        self.offset = (
+            numbers("imu_minus_camera_s", ()).item()
+            if "imu_minus_camera_s" in data
+            else 0.0
+        )
+        if min(self.scale) <= 0 or abs(self.offset) > 0.1:
+            raise ValueError("Expected positive scales and offset within 100 ms")
+        self.transforms = None
+        if "T_cam_imu" in data:
+            self.transforms = numbers("T_cam_imu", (2, 3, 4))
+            for r in self.transforms[:, :, :3]:
+                if (
+                    not np.allclose(r.T @ r, np.eye(3), atol=1e-4)
+                    or np.linalg.det(r) <= 0
+                ):
+                    raise ValueError("Invalid T_cam_imu rotation")
+            left, right = self.transforms
+            rotation = right[:, :3] @ left[:, :3].T
+            translation = right[:, 3] - rotation @ left[:, 3]
+            if not np.isfinite(translation).all() or translation[0] >= 0:
+                raise ValueError("Expected left-to-right stereo baseline")
+            self.stereo = np.column_stack((rotation, translation))
+        print(
+            "Calibration",
+            path,
+            "gyro/accel biases",
+            self.bias,
+            "accel scale",
+            self.scale,
+            "IMU minus camera (s)",
+            self.offset,
+            "extrinsics",
+            "profile" if self.transforms is not None else "device",
+            flush=True,
+        )
+
+    def correct(self, sample):
+        values = np.asarray(sample[1:]) - self.bias
+        values[3:] *= self.scale
+        if not np.isfinite(values).all():
+            raise ValueError("Nonfinite corrected IMU sample")
+        return (sample[0] - self.offset, *values)
 
 
 class Stream:
@@ -36,19 +101,23 @@ def line(pipe, *fields):
     pipe.write((" ".join(map(str, fields)) + "\n").encode())
 
 
-def camera(pipeline, cal, socket, pipe, calibration):
+def camera(pipeline, cal, socket, pipe, calibration, transform):
     size = (640, 400)
     k = np.array(cal.getCameraIntrinsics(socket, *size))
     d = np.array(cal.getDistortionCoefficients(socket))
-    transform = np.array(cal.getImuToCameraExtrinsics(socket, False))[:3]
-    transform[:, 3] *= 0.01  # DepthAI returns centimeters.
+    device_transform = transform is None
+    if device_transform:
+        transform = np.array(cal.getImuToCameraExtrinsics(socket, False), dtype=float)[
+            :3
+        ]
+        transform[:, 3] *= 0.01  # DepthAI returns centimeters.
     if not (
         np.isfinite(k).all()
         and np.isfinite(d).all()
         and k[0, 0] > 0
         and k[1, 1] > 0
         and np.isfinite(transform).all()
-        and np.linalg.norm(transform[:, 3]) > 0
+        and (not device_transform or np.linalg.norm(transform[:, 3]) > 0)
     ):
         raise ValueError("Missing camera or IMU calibration")
     r = transform[:, :3]
@@ -79,7 +148,9 @@ def displacement(previous, image):
     return 0, float("nan"), float("nan"), float("nan")
 
 
-def capture(pipeline, pipe, seconds, motion=None, stop_file=None, depth=None):
+def capture(
+    pipeline, pipe, seconds, motion=None, stop_file=None, depth=None, profile=None
+):
     """Optionally call depth.configure once and depth.offer for each accepted pair."""
     dev = pipeline.getDefaultDevice()
     print(dev.getDeviceName(), dev.getConnectedIMU(), dev.getUsbSpeed(), flush=True)
@@ -88,10 +159,24 @@ def capture(pipeline, pipe, seconds, motion=None, stop_file=None, depth=None):
     cal = dev.readCalibration()
     sockets = [dai.CameraBoardSocket.CAM_B, dai.CameraBoardSocket.CAM_C]
     calibration = []
-    cameras = [camera(pipeline, cal, s, pipe, calibration) for s in sockets]
+    transforms = profile.transforms if profile else None
+    cameras = [
+        camera(
+            pipeline,
+            cal,
+            socket,
+            pipe,
+            calibration,
+            None if transforms is None else transforms[i],
+        )
+        for i, socket in enumerate(sockets)
+    ]
     if depth is not None:
-        stereo = np.array(cal.getCameraExtrinsics(*sockets, False), dtype=float)[:3]
-        stereo[:, 3] *= 0.01  # DepthAI returns centimeters.
+        if transforms is None:
+            stereo = np.array(cal.getCameraExtrinsics(*sockets, False), dtype=float)[:3]
+            stereo[:, 3] *= 0.01  # DepthAI returns centimeters.
+        else:
+            stereo = profile.stereo
         depth.configure(calibration, stereo)
     imu = pipeline.create(dai.node.IMU)
     imu.enableIMUSensor(
@@ -111,6 +196,35 @@ def capture(pipeline, pipe, seconds, motion=None, stop_file=None, depth=None):
     previous = None
     if motion:
         print("device_s,tracks,dx_px,dy_px,distance_px,peak_gyro_rad_s", file=motion)
+
+    def emit(stamp, pair, interval_peak):
+        nonlocal previous, pairs
+        line(pipe, "F", stamp)
+        raw = []
+        for i, (frame, (_, maps)) in enumerate(zip(pair, cameras)):
+            raw.append(frame.getCvFrame())
+            image = cv2.remap(raw[-1], *maps, cv2.INTER_LINEAR)
+            if image.shape != (400, 640) or image.dtype != np.uint8:
+                raise ValueError("Expected 640x400 grayscale")
+            if not pairs:
+                print("first image mean, stddev", image.mean(), image.std(), flush=True)
+            if motion and i == 0:
+                print(
+                    stamp,
+                    *displacement(previous, image),
+                    interval_peak,
+                    file=motion,
+                    sep=",",
+                    flush=True,
+                )
+                previous = image
+            pipe.write(image.tobytes())
+        if depth is not None:
+            depth.offer(stamp, raw)
+        pairs += 1
+
+    waiting = deque()
+    first = None
     start = time.monotonic()
     while time.monotonic() - start < seconds:
         if stop_file and stop_file.exists():
@@ -164,36 +278,29 @@ def capture(pipeline, pipe, seconds, motion=None, stop_file=None, depth=None):
         max_skew = max(max_skew, skew)
         interval_peak = 0.0
         while pending:
-            sample = pending.popleft()
+            raw_sample = pending.popleft()
+            sample = profile.correct(raw_sample) if profile else raw_sample
+            if first is None:
+                first = sample[0]
             if motion:
                 interval_peak = max(interval_peak, np.linalg.norm(sample[1:4]))
             line(pipe, "I", *sample)
-            if sample[0] > left.last:
+            # Replay sees only IMU samples written by raw capture. Release
+            # delayed pairs immediately after the first strictly later sample.
+            while waiting and waiting[0][0] < sample[0]:
+                emit(*waiting.popleft())
+            if raw_sample[0] > left.last:
                 break
-        line(pipe, "F", left.last)
-        raw = []
-        for i, (frame, (_, maps)) in enumerate(zip(frames, cameras)):
-            raw.append(frame.getCvFrame())
-            image = cv2.remap(raw[-1], *maps, cv2.INTER_LINEAR)
-            if image.shape != (400, 640) or image.dtype != np.uint8:
-                raise ValueError("Expected 640x400 grayscale")
-            if not pairs:
-                print("first image mean, stddev", image.mean(), image.std(), flush=True)
-            if motion and i == 0:
-                print(
-                    left.last,
-                    *displacement(previous, image),
-                    interval_peak,
-                    file=motion,
-                    sep=",",
-                    flush=True,
-                )
-                previous = image
-            pipe.write(image.tobytes())
-        if depth is not None:
-            depth.offer(left.last, raw)
+        if left.last > first:
+            if left.last < sample[0]:
+                emit(left.last, frames, interval_peak)
+            else:
+                if len(waiting) >= 8:
+                    raise RuntimeError("Too many frames awaiting corrected IMU")
+                waiting.append((left.last, frames, interval_peak))
         frames = [None, None]
-        pairs += 1
+    if waiting:
+        print("Skipped trailing frames without IMU coverage", len(waiting))
     line(pipe, "E")
     for name, stream in zip(("left", "right", "accel", "gyro"), streams):
         print(name, stream)
