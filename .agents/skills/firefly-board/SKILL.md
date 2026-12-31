@@ -5,7 +5,7 @@ description: Show who is using Homebot’s Firefly ITX-3588J, reserve or release
 
 # Check availability
 
-Each worktree needs its own ignored `config/firefly.ssh` for SSH access. If missing, follow [Set up Firefly access](../../../mechanism/common/ipc_benchmark/README.md#set-up-firefly-access). Never guess the connection details or commit the local file. You can still inspect reservations with `status --local`.
+Each worktree needs its own ignored `config/firefly.ssh` for SSH access. If missing, run `cp -n config/firefly.ssh.example config/firefly.ssh` from the repository root and set the verified host, login and path to the external private key. Check the resolved settings with `ssh -G -F config/firefly.ssh homebot-firefly` and verify the host key before connecting. Never guess the connection details or commit the local file. You can still inspect reservations with `status --local`.
 
 For /firefly-board alone, run status and report the SSH result, current tasks, available resources and exclusive availability. Run these commands from the Homebot checkout root so claims show the correct worktree name.
 
@@ -66,7 +66,7 @@ To check which code is on the board, run `git status --short --branch && git rev
 
 An exclusive claim blocks other participating sessions on this Mac. It cannot detect jobs already running on the Firefly or people connecting from elsewhere.
 
-1. Claim exclusive access and finish setup first. Follow the benchmark's build and warm-up instructions. For IPC tests see [the benchmark README](../../../mechanism/common/ipc_benchmark/README.md). If the development host participates in the measurement, check its workload too, as described in [Shared resources](../../../AGENTS.md#shared-resources).
+1. Claim exclusive access and finish setup first. Follow the benchmark's build and warm-up instructions. For IPC tests see [the archived benchmark instructions](../../../docs/decisions/002-communication-layer.md#reproduce-the-measurements). If the development host participates in the measurement, check its workload too, as described in [Shared resources](../../../AGENTS.md#shared-resources).
 2. Immediately before each timed batch, run the following **on the Firefly** using the SSH options above. Let the checks finish before timing starts.
 
 ```sh

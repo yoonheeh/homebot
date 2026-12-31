@@ -34,6 +34,10 @@ and visualization. We need a build/dependency story for both languages.
   shared contract into Bazel (`cc_proto_library` + `py_proto_library`) and keep
   the rest of Python on uv.
 
+### [ADR-002 — Firefly communication experiments](docs/decisions/002-communication-layer.md)
+
+The comparison covers wheel latency, camera startup, recovery after restarts and slow subscribers. It links to the exact revisions used for replay.
+
 ## Model Files
 
 ### YOLOv5s (RK3588 NPU)
