@@ -289,3 +289,89 @@ uv run --no-project --with numpy --with scipy --with opencv-python-headless \
 
 See the [offline regression results](docs/evidence.md) for the measured
 elevation discrepancy and synthetic fixtures.
+
+## Record once and replay the original stereo and IMU samples
+
+For a camera-free check, run from the repository root in Bash. This synthetic
+fixture rolls in place in front of a textured plane. It tests data handling
+and estimator startup. It cannot establish real calibration, loop closure,
+driving accuracy, mount rigidity or Firefly performance.
+
+```sh
+umask 077
+work=$(mktemp -d)
+oak=infrastructure/tools/calibration/oakd
+offline() {
+  uv run --no-project --python 3.12 --with numpy --with opencv-python-headless python "$@"
+}
+offline "$oak/synthetic_dataset.py" "$work/run"
+offline "$oak/dataset.py" validate "$work/run"
+offline "$oak/dataset.py" export "$work/run" "$work/replay.bin"
+bazel build -c opt --lockfile_mode=off //third_party/open_vins:live
+bazel-bin/third_party/open_vins/live "$work/poses.csv" < "$work/replay.bin"
+```
+
+For supervised capture after a separate board reservation, append
+`--dataset "$run/original"` to **one** existing `calibration.py record` or
+[`oak_live.py`](../../../../third_party/open_vins/README.md#live-stereo-and-imu-on-firefly)
+command. For standalone live use, also copy `dataset.py` and `calibration.py`
+next to `capture.py`. Use a new private directory and keep the dataset,
+identifiers, logs and derived files local. The recorder starts no motor
+controller. Leave manual driving independent.
+
+Budget about 461 MB per minute for original images **in addition** to the
+usual outputs. Check free space for the planned duration, including temporary
+storage for export. The writer checks for 64 MiB free before starting and
+before each pair. It stops recording on storage failure or a full 128-event
+queue. Only a clean drain replaces the partial manifest with a complete one.
+Use the stop file for a normal live stop. Treat interrupted or incomplete
+directories as diagnostic data. Validation checks both SHA-256 digests,
+sequence and timestamp order, IMU coverage indices and output selections.
+Inspect `streams` for missing sequences and maximum gaps, `rejected_images`
+for pairing failures and `clipped_pairs` for missing corrected IMU coverage.
+
+### Read version 1
+
+`manifest.json` describes the run, versions, settings, links and geometry.
+`original` holds device intrinsics, distortion and IMU-to-camera matrices
+in CAM_B/C order before the selected profile. Factory EEPROM bytes are hex
+when available (null on read failure). Active matrices include the selected
+profile. Translations are meters. Never assume the mount or profile is exact.
+
+`samples` contains newline-delimited JSON arrays. Each `pair` line is followed
+immediately by two 640×400 GRAY8 planes, left then right, before remapping.
+Use `dataset.events(root, dataset.validate(root))` and consume the iterator
+to the end to check the digest.
+
+- `pair` stores left device seconds and sequence, right device seconds and
+  sequence, cumulative IMU readings consumed and synchronized host seconds
+  for the left frame. Both exposure times use the middle of exposure.
+- `imu` stores accelerometer device seconds and sequence, gyro device seconds
+  and sequence, then raw gyro XYZ in rad/s and accelerometer XYZ in m/s².
+  The BMI270 capture requires matching device times.
+- `emit` identifies each OpenVINS input by exact left device seconds.
+  Join poses and motion by this value within a run. `depth` gives that
+  timestamp, busy/throttled/published status and the published sequence
+  when applicable. Publishing does not guarantee downstream receipt.
+
+Export remaps originals once and applies the recorded profile once. To
+replace it, export to another new file with `--profile other.json`. Compare
+the same run and sample digest, report lost coverage at each edge and use
+common timestamps for paired comparisons. Do not correct the export again.
+
+### Supervised loop protocol
+
+1. With the board reserved, measure free space, elapsed time, CPU, memory,
+   output bytes, sequence losses, skew rejects and depth skips on equal
+   short trials with recording off and on. Check mount movement before and
+   after each trial. Resolve unexplained losses before a longer drive.
+2. Mark start position and heading and an intermediate location. Record
+   independent measured positions and angles, reference frame, instrument
+   resolution, repeatability and mounting uncertainty. Hold still for at
+   least ten seconds at startup and finish. Revisit the intermediate mark
+   and return to the same start position and heading under supervision.
+3. Record device times at each hold. Compare position and wrapped heading
+   return errors before and after correction against the independent
+   measurements and their uncertainty. Score proposed matches against
+   marked revisits, including missed visits and false matches elsewhere.
+   A physical revisit alone does not establish a detected loop closure.

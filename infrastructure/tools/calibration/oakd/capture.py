@@ -9,11 +9,18 @@ import depthai as dai
 import numpy as np
 
 
+def device_version(read):
+    try:
+        return str(read())
+    except RuntimeError:
+        return None
+
+
 class Profile:
     """Live equivalent of calibration.replay, also usable in standalone capture."""
 
     def __init__(self, path):
-        data = json.loads(path.read_text())
+        self.data = data = json.loads(path.read_text())
         if not isinstance(data, dict):
             raise TypeError("Expected a calibration object")
 
@@ -149,7 +156,14 @@ def displacement(previous, image):
 
 
 def capture(
-    pipeline, pipe, seconds, motion=None, stop_file=None, depth=None, profile=None
+    pipeline,
+    pipe,
+    seconds,
+    motion=None,
+    stop_file=None,
+    depth=None,
+    profile=None,
+    dataset=None,
 ):
     """Optionally call depth.configure once and depth.offer for each accepted pair."""
     dev = pipeline.getDefaultDevice()
@@ -171,13 +185,51 @@ def capture(
         )
         for i, socket in enumerate(sockets)
     ]
-    if depth is not None:
+    if depth is not None or dataset:
         if transforms is None:
             stereo = np.array(cal.getCameraExtrinsics(*sockets, False), dtype=float)[:3]
             stereo[:, 3] *= 0.01  # DepthAI returns centimeters.
         else:
             stereo = profile.stereo
-        depth.configure(calibration, stereo)
+        if depth is not None:
+            depth.configure(calibration, stereo)
+            if dataset:
+                depth.dataset = dataset
+        if dataset:
+            original = []
+            for socket, (k, d, _) in zip(sockets, calibration):
+                t = np.array(cal.getImuToCameraExtrinsics(socket, False), float)[:3]
+                t[:, 3] *= 0.01
+                original.append([k.tolist(), d.tolist(), t.tolist()])
+            baseline = np.array(cal.getCameraExtrinsics(*sockets, False), float)[:3]
+            baseline[:, 3] *= 0.01
+            try:
+                eeprom = dev.readFactoryCalibrationRaw().hex()
+            except RuntimeError:
+                eeprom = None
+            dataset.info.update(
+                clock="pair left device and host synchronized middle exposure seconds",
+                original=original,
+                original_stereo=baseline.tolist(),
+                factory_eeprom_hex=eeprom,
+                device_os=device_version(dev.getOSVersion),
+                imu_firmware=device_version(dev.getIMUFirmwareVersion),
+                active_stereo=stereo.tolist(),
+                active_imu_to_camera=[t.tolist() for _, _, t in calibration],
+                profile=profile.data if profile else None,
+                camera="CAM_B CAM_C GRAY8 640x400 CROP 15Hz middle exposure",
+                imu="BMI270 RAW 200Hz gyro rad/s then accel m/s^2",
+                units="device seconds, pixels, meters",
+                device=dev.getDeviceName(),
+                device_id=str(dev.getDeviceId()),
+                bootloader=device_version(dev.getBootloaderVersion),
+                depthai=str(getattr(dai, "__version__", "unknown")),
+                opencv=cv2.__version__,
+                numpy=np.__version__,
+                seconds=seconds,
+            )
+            dataset.manifest()
+
     imu = pipeline.create(dai.node.IMU)
     imu.enableIMUSensor(
         [dai.IMUSensor.ACCELEROMETER_RAW, dai.IMUSensor.GYROSCOPE_RAW], 200
@@ -221,6 +273,8 @@ def capture(
             pipe.write(image.tobytes())
         if depth is not None:
             depth.offer(stamp, raw)
+        if dataset:
+            dataset.event("emit", stamp)
         pairs += 1
 
     waiting = deque()
@@ -252,6 +306,20 @@ def capture(
                             mean[3:],
                             flush=True,
                         )
+                if dataset:
+                    dataset.event(
+                        "imu",
+                        t,
+                        a.sequence,
+                        gyro.last,
+                        g.sequence,
+                        g.x,
+                        g.y,
+                        g.z,
+                        a.x,
+                        a.y,
+                        a.z,
+                    )
                 pending.append((t, g.x, g.y, g.z, a.x, a.y, a.z))
         if len(pending) > 1000:
             raise RuntimeError("No usable stereo pairs for five seconds")
@@ -291,6 +359,20 @@ def capture(
                 emit(*waiting.popleft())
             if raw_sample[0] > left.last:
                 break
+        if dataset:
+            host = (
+                frames[0].getTimestamp(dai.CameraExposureOffset.MIDDLE).total_seconds()
+            )
+            dataset.event(
+                "pair",
+                left.last,
+                left.sequence,
+                right.last,
+                right.sequence,
+                gyro.count - len(pending),
+                host,
+                images=tuple(f.getCvFrame().tobytes() for f in frames),
+            )
         if left.last > first:
             if left.last < sample[0]:
                 emit(left.last, frames, interval_peak)
@@ -306,5 +388,15 @@ def capture(
         print(name, stream)
     print(f"pairs={pairs} rejected_images={rejected} max_skew_ms={max_skew * 1000:.3f}")
     print("Peak gyro magnitude rad/s", peak_rotation)
+    if dataset:
+        dataset.info.update(
+            emitted=pairs,
+            rejected_images=rejected,
+            max_skew_s=max_skew,
+            streams={
+                name: vars(stream)
+                for name, stream in zip(("left", "right", "accel", "gyro"), streams)
+            },
+        )
     if not pairs:
         raise RuntimeError("No stereo data")

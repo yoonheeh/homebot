@@ -173,6 +173,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     record = commands.add_parser("record")
     record.add_argument("file", type=Path)
+    record.add_argument("--dataset", type=Path)
     record.add_argument("seconds", type=float)
     fit_parser = commands.add_parser("fit")
     fit_parser.add_argument("faces", nargs=6)
@@ -192,7 +193,15 @@ def main():
             from capture import capture, dai
 
         with args.file.open("xb") as out, dai.Pipeline() as pipeline:
-            capture(pipeline, out, args.seconds)
+            if args.dataset:
+                if __package__:
+                    from .dataset import Writer
+                else:
+                    from dataset import Writer
+                with Writer(args.dataset, replay=str(args.file.resolve())) as writer:
+                    capture(pipeline, out, args.seconds, dataset=writer)
+            else:
+                capture(pipeline, out, args.seconds)
     elif args.command == "fit":
         print(json.dumps(fit(args.faces, args.gravity), indent=2))
     elif args.command == "allan":
