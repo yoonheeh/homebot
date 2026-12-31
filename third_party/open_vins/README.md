@@ -340,200 +340,194 @@ No physical rotation was confirmed. Calibration is tracked in
 
 ## Calibrate an OAK-D Lite offline
 
-The 9.569 m/s² observation above is insufficient to choose a correction.
-Keep each profile with its camera serial number, temperature, recording logs
-and mounting information. The commands below leave EEPROM, the default
-`oak_live.py` path and the pose CSV unchanged. No measured profile ships here.
+Install `uv` for the Python commands and Bazel for native replay.
+Follow this procedure to create **`rotation.json`**, a candidate IMU-to-camera
+rotation for one OAK-D Lite, and test it on a second recording. The estimator
+reads the corrected stream during replay. The normal `oak_live.py` command
+continues to use the camera's EEPROM. Nothing here flashes the camera.
 
-Work in this directory with Python 3.12 and NumPy. The comparison also needs
-SciPy, target export needs OpenCV, and recording needs the same environment
-as `oak_live.py`. Run offline tests with
-`uv run --no-project --with numpy --with scipy python -B -m unittest oak_calibration_test oak_axes_test`.
-Build the optimized host `live` binary for replay as shown below.
+- Already have a profile? Start at [Replay a recording](#replay-a-recording).
+- To correct sensor bias and scale, use [Fit a stationary profile](#fit-a-stationary-profile).
+  That produces a separate file. It cannot estimate camera alignment.
+- For the measured results and fitting algorithm, see the
+  [tilt experiment](oak_axes_evidence.md#what-we-tested-on-the-tilt-recording).
 
-### Where the calibration comes from
+### Record two independent motions
 
-[oak_live.py](oak_live.py) calls `dev.readCalibration()` once before capture.
-This reads the device's user EEPROM calibration. We called this baseline
-"factory" in the comparison tool. We did not verify that it matches the
-separate factory copy. [Luxonis documents both EEPROM reads](https://docs.luxonis.com/software-v3/depthai/examples/calibration/calibration_dump).
-Use `device.readFactoryCalibration()` for the factory copy if available.
-Neither replay reads the device.
+Reserve the camera and disable the motors. Secure the camera in a fixture
+that you can turn by hand. Keep the cable slack. Choose a well-lit, static
+scene with texture at several distances in both camera views. Allow about
+460 MB per minute. Use a new private directory for each device and setup.
+Keep the device ID, firmware and mount measurements with your recordings.
 
-For CAM_B (left) and CAM_C (right), `camera()` requests 640×400 intrinsics,
-distortion coefficients and `getImuToCameraExtrinsics(socket, False)`.
-It converts the translation from centimetres to metres and uses OpenCV
-to undistort each grayscale image. The first two lines of the recording
-hold `fx fy cx cy` and the row-major 3×4 IMU-to-camera transform for B
-then C. The remaining bytes contain timestamped raw gyro and accelerometer
-samples and stereo images. Keep the capture log for the distortion coefficients.
-To inspect the two headers without dumping image bytes, run
-`head -n 2 motion.bin`.
-
-### Save and reuse a profile
-
-Choose a private run directory. The tools have no global profile registry
-and never look up a profile automatically. Relative paths start at the
-shell's working directory. Keep images and device-specific profiles out of Git.
-
-| Command | Output |
-| --- | --- |
-| `record FILE SECONDS` | Creates FILE and refuses an existing path. Diagnostics go to stdout. |
-| `extract`, `fit`, `allan` | Write IMU CSV, profile JSON and noise CSV respectively to stdout. Use `>` to save each. |
-| `validate` | Prints stationary measurements before and after bias and scale correction. |
-| `replay FILE PROFILE` | Writes a **binary** stream to stdout. Redirect to a new file, keeping stderr separate. |
-| `target FILE DIRECTORY` | Exports stereo images and IMU readings under DIRECTORY. |
-| `live OUTPUT.csv` | Reads the stream from stdin and saves pose rows at the named path. |
-
-Here is the portable equivalent of the 65-second tilt experiment. On the
-capture machine, from `third_party/open_vins`, after reserving the camera
-and disabling motors, choose a fresh directory. The original capture used
-a temporary wrapper around the same `oak_live.capture()` with optical flow
-logging enabled. The standard `record` command omits that extra flow log.
+From the repository root on the capture machine, run these commands in one
+Bash session. Save the printed directory path.
 
 ```sh
+cd third_party/open_vins
 umask 077
 run=$(mktemp -d "$HOME/oak-run.XXXXXXXX")
 echo "$run"
-uv run --no-project --with depthai==3.13.0 --with opencv-python-headless --with numpy \
-  python oak_calibration.py record "$run/motion.bin" 65 > "$run/capture.log"
+oak_calibrate() {
+  uv run --no-project --with depthai==3.13.0 --with opencv-python-headless \
+    --with numpy python oak_calibration.py "$@"
+}
+oak_calibrate record "$run/fit.bin" 65 > "$run/fit.log"
 ```
 
-On the replay host, build the native executable from the repository root.
-Set `run` to the directory containing the copied recording. Save the JSON
-you want to test there as `profile.json`. Use fresh output names each time
-because shell redirection can truncate existing files.
+1. Hold still for the first 12 seconds of capture to measure gyro bias.
+2. Over the next 30 seconds, slowly pitch up and back, then turn left and
+   back. Repeat in the opposite directions. Keep features visible throughout.
+   Rotation about a single axis leaves part of the alignment undetermined.
+3. Hold still until recording ends. Inspect `tail "$run/fit.log"` for sample
+   rates, missing samples and rejected image pairs. Repeat in a fresh file
+   if coverage is poor.
+4. For validation, repeat the capture with different motions using the command
+   below. Independently measure the initial camera elevation, signed angles
+   and positions at each stop. Keep this recording out of the fit.
+
+```sh
+oak_calibrate record "$run/motion.bin" 65 > "$run/motion.log"
+tail "$run/motion.log"
+```
+
+If you replay on another computer, copy the run directory there. For the
+remaining commands start in `third_party/open_vins` and set `run` to its
+absolute path on that computer.
+
+### Generate the rotation profile
+
+Find the times of the stationary and moving portions of `fit.bin`.
+Use **device seconds** from column 1. The following commands print the
+first and last samples and the peak angular speed in rad/s each second.
+
+```sh
+uv run --no-project --with numpy python oak_calibration.py extract "$run/fit.bin" > "$run/fit.csv"
+head -1 "$run/fit.csv"
+tail -1 "$run/fit.csv"
+awk -F, '{s=int($1); w=sqrt($2^2+$3^2+$4^2); if(w>peak[s]) peak[s]=w}
+  END {for (s in peak) print s,peak[s]}' "$run/fit.csv" | sort -n
+```
+
+Replace the example times below. Set `still_end` inside the initial quiet
+period, then choose `start` just before the first turn and `end` just after
+the last. Include both axes. The example assumes recording starts around
+device second 3 and movement occurs between seconds 15 and 45.
+
+```sh
+still_end=12
+start=14
+end=46
+uv run --no-project --with numpy --with scipy --with opencv-python-headless \
+  python -B oak_rotation.py "$run/fit.bin" --still-end "$still_end" \
+  --start "$start" --end "$end" > "$run/rotation.tmp" &&
+  mv -n "$run/rotation.tmp" "$run/rotation.json"
+```
+
+Use a fresh run directory. If the command fails, discard the incomplete
+temporary file and resolve the diagnostic on stderr before replaying.
+The final JSON comes from stdout. Keep stderr separate. If a fit lacks
+rotation about a second axis or enough tracked features, repeat the recording
+with more varied turns or a better textured scene. Check the reported
+RMS errors for both splits. Each split fits alternating intervals and
+scores the others. If the errors disagree strongly or the fit makes
+alignment worse, collect another run before using the profile.
+
+The two 3×4 matrices in `T_cam_imu` map raw IMU points to CAM_B and CAM_C
+in that order. The fit changes rotation and preserves the recorded translation
+columns and relative stereo rotation. Gyro and accelerometer bias corrections
+are zero, accelerometer scales are one and time offset is zero. Keep this
+file separate from any six-position fit. Do not rotate the IMU samples again.
+
+### Replay a recording
+
+Use the same device and sensor configuration for both runs. From the
+repository root on the replay machine, build the native executable. Set
+`run` to the folder containing `motion.bin` and `rotation.json`. Choose
+fresh output names if you need to retain a previous replay.
 
 ```sh
 bazel build -c opt //third_party/open_vins:live
 cd third_party/open_vins
 run=/path/to/copied-run
 live=../../bazel-bin/third_party/open_vins/live
-uv run --no-project --with numpy python oak_calibration.py extract "$run/motion.bin" > "$run/imu.csv"
-"$live" "$run/baseline.csv" < "$run/motion.bin" 2> "$run/baseline.log"
+"$live" "$run/baseline.csv" < "$run/motion.bin" > "$run/baseline.log" 2>&1
 uv run --no-project --with numpy python oak_calibration.py replay \
-  "$run/motion.bin" "$run/profile.json" > "$run/candidate.bin"
-"$live" "$run/candidate.csv" < "$run/candidate.bin" 2> "$run/candidate.log"
+  "$run/motion.bin" "$run/rotation.json" > "$run/candidate.bin" &&
+  "$live" "$run/candidate.csv" < "$run/candidate.bin" > "$run/candidate.log" 2>&1
+tail -n 1 "$run/baseline.log" "$run/candidate.log"
 ```
 
-For a new recording from the same setup, reuse the profile and repeat the
-replay steps. Check camera identity, mounting, sensor axes and units first.
-The profile only affects the generated stream. Running `oak_live.py` again
-reads the device settings as before. There is no live profile flag in this PR.
+Check that both logs report frames and poses. Compare timestamps and the
+`initialized` column in both CSVs. Check the candidate against
+[measured turns](#check-camera-elevation-and-turn-direction-before-driving)
+and [independent reference poses](#compare-the-same-held-out-motion).
+A smaller fitting residual alone cannot establish pose accuracy.
 
-### What we tested on the tilt recording
+### Inspect the recorded calibration
 
-The six-face `fit` command below estimates bias and scale. Our rotation
-experiment used a **separate, one-off Python analysis**. These steps describe
-the method for producing the two matrices. No rotation solver or measured
-profile is bundled. We did not run Kalibr on this recording.
+Run `head -n 2 "$run/motion.bin"` to see the two camera headers. Each
+contains `fx fy cx cy` followed by a row-major 3×4 IMU-to-camera transform.
+[oak_live.py](oak_live.py) reads the user EEPROM with `dev.readCalibration()`.
+For each camera it reads the 640×400 intrinsics, undistorts the images and
+converts the translation from `getImuToCameraExtrinsics(socket, False)`
+from centimetres to metres. Keep the capture log for distortion coefficients.
+The comparison tool labels this baseline `factory`. To verify the separate
+factory copy, compare against `device.readFactoryCalibration()` when available.
+See the [Luxonis EEPROM example](https://docs.luxonis.com/software-v3/depthai/examples/calibration/calibration_dump).
 
-1. In the 31.9–38 s device-time window, track up to 800 CAM_B corners
-   into CAM_C and back with pyramidal Lucas–Kanade optical flow. Reject
-   round trips of 0.8 px or more. Triangulate with the recorded stereo
-   geometry, keeping depths between 0.2 and 12 m and right-camera
-   reprojection error below 1.25 px.
-2. Track those points into the later left image over 22 four-frame
-   intervals. Estimate camera motion with OpenCV `solvePnPRansac`
-   (300 iterations, 1.5 px threshold), refine inliers with
-   `solvePnPRefineLM` and invert the rotation to get camera motion.
-3. Subtract the mean raw gyro rate before device time 10 s. Integrate
-   each interval by composing the rotations from each rate times its
-   sample duration, clipping durations at the interval boundaries.
-4. Align the gyro rotation vectors to the visual rotation vectors with
-   SciPy `Rotation.align_vectors(visual, gyro)` (Kabsch). Keep the vector
-   magnitudes. Fit alternating intervals and score the remaining intervals,
-   then swap halves. RMS vector differences were 0.133° and 0.119°.
-   Adjacent intervals share endpoints. This checks consistency within one run.
-5. Refit all intervals for the replay candidate. Given recorded rotations
-   B and C and fitted left rotation Q, use Q on the left and
-   `C @ B.T @ Q` on the right to preserve relative stereo rotation.
-   Keep both recorded translation columns. Save the resulting matrices
-   in `T_cam_imu` as described below. Set `gyro_bias` and `accel_bias` to
-   `[0, 0, 0]`, `accel_scale` to `[1, 1, 1]` and `imu_minus_camera_s` to
-   zero to isolate the rotation change. The gyro bias in step 3 was
-   used only for fitting.
+### Fit a stationary profile
 
-We verified identical bytes after the two recording headers. Both runs
-produced 941 pose rows from 974 stereo pairs. Use device seconds and the
-Euclidean distance between XYZ positions to reproduce these diagnostics.
+Use the capture setup and `oak_calibrate` shell function from
+[Record two independent motions](#record-two-independent-motions).
+You can skip the motion recordings for this step.
 
-| Same tilt recording | Recorded baseline | Rotation candidate |
-| --- | ---: | ---: |
-| Median CAM_B elevation before 30 s | +79.94° | −7.70° |
-| Maximum displacement from the first pose after 40 s through the end | 3.72 mm | 1.94 mm |
-| Distance from the last pose before 30 s to the final pose | 121.57 mm | 7.70 mm |
-
-To reproduce the table from the two binaries and CSVs above, use the
-following snippet from the same directory. The time windows are specific
-to this recording. Pick stationary windows from the log for any other run.
+Point the raw IMU's positive X axis up. Hold the fixture still, then run
+the following block. Check the log for missing samples, long gaps or
+rejected pairs. Check that the last three CSV columns are approximately
++9.81, 0, 0 m/s². Each row contains device seconds, gyro XYZ in rad/s
+and acceleration XYZ in m/s².
 
 ```sh
-uv run --no-project --with numpy --with scipy python -B - "$run" <<'PY'
-import sys
-from pathlib import Path
-import numpy as np
-from scipy.spatial.transform import Rotation
-from oak_calibration import cameras
-from oak_axes import elevation
-
-run = Path(sys.argv[1])
-for name, stream in [("baseline", "motion.bin"), ("candidate", "candidate.bin")]:
-    with (run / stream).open("rb") as source:
-        left, _ = cameras(source, {})
-    camera = Rotation.from_matrix(left[4:].reshape(3, 4)[:, :3])
-    rows = np.loadtxt(run / (name + ".csv"), delimiter=",", skiprows=1)
-    early = rows[rows[:, 0] < 30]
-    late = rows[rows[:, 0] > 40, 1:4]
-    up = Rotation.from_quat(early[:, 4:8]).inv().apply([0, 0, 1])
-    pitch = np.median([elevation(camera, v) for v in up])
-    drift = np.linalg.norm(late - late[0], axis=1).max()
-    offset = np.linalg.norm(late[-1] - early[-1, 1:4])
-    print(name, "degrees, drift mm, offset mm", pitch, drift * 1000, offset * 1000)
-PY
+face=px
+oak_calibrate record "$run/$face.bin" 30 > "$run/$face.log"
+oak_calibrate extract "$run/$face.bin" > "$run/$face.csv"
+tail "$run/$face.log"
+head "$run/$face.csv"
 ```
 
-The first full visual update occurred at 33.026 s during the tilt. The
-earlier origin was provisional. We had no surveyed endpoint and used the
-same data for fitting and replay. These distances cannot establish return
-accuracy. Check a separate measured recording before using a correction
-for navigation. In a separate stereo check, we sent `loadImage()` and
-`computeCalibrationMetrics(cal)` to DepthAI's DynamicCalibration node
-three times and read `metricsOutput`. These scores describe stereo
-alignment and data quality. They cannot validate IMU alignment.
-We did not apply or flash a new calibration.
+Repeat the block after each change of orientation. Set `face` to `nx`,
+`py`, `ny`, `pz` and `nz` for −X, +Y, −Y, +Z and −Z pointing up.
+Verify the dominant acceleration axis and sign each time. Finally use
+`face=tilted` for a stationary oblique orientation. Reserve it for validation.
+Use a fresh filename for a retry. Recording refuses existing files, but
+shell redirection can overwrite logs and CSVs.
 
-### Record stationary data
-
-Obtain board permission and a reservation first. Keep motors disabled. Use a
-fixture for the detached camera, mark its orientation and let it warm up.
-Record after settling. Budget about 460 MB/minute for stereo. Check the
-printed sample rates, gaps and rejected pairs before using any run.
+Save and check the stationary profile with the same shell function.
 
 ```sh
-python oak_calibration.py record px.bin 30
-python oak_calibration.py extract px.bin > px.csv
+oak_calibrate fit "$run/px.csv" "$run/nx.csv" "$run/py.csv" \
+  "$run/ny.csv" "$run/pz.csv" "$run/nz.csv" > "$run/profile.json"
+oak_calibrate validate "$run/tilted.csv" "$run/profile.json"
 ```
 
-Repeat for px, nx, py, ny, pz, nz, in order of **measured positive and
-negative acceleration** on the raw sensor X, Y, Z axes. Verify the sign
-from the last three CSV columns. Each row is device seconds, gyro XYZ in
-rad/s and acceleration XYZ in m/s². Repeat at several oblique angles for
-validation. Reserve those runs before fitting.
+Keep `profile.json`. The three arrays are `gyro_bias`, `accel_bias` and
+`accel_scale`. The fit uses opposite-face midpoints for accelerometer bias,
+half-spans for scale and the mean of the six gyro means for gyro bias.
+Use `--gravity` on `fit` to override 9.81 m/s². The fit assumes orthogonal axes.
+
+Compare the printed gyro magnitude with zero and acceleration magnitude
+with local gravity. Repeat on additional oblique samples. Reject a profile
+if the improvement is smaller than the variation across repeated measurements.
+
+To inspect noise, record a separate long stationary sequence as
+`long-still.bin` and budget about 28 GB/hour.
 
 ```sh
-python oak_calibration.py fit px.csv nx.csv py.csv ny.csv pz.csv nz.csv > profile.json
-python oak_calibration.py validate tilted.csv profile.json
-python oak_calibration.py allan long-still.csv > deviation.csv
+oak_calibrate extract "$run/long-still.bin" > "$run/long-still.csv"
+oak_calibrate allan "$run/long-still.csv" > "$run/deviation.csv"
 ```
 
-The opposite-face midpoint estimates each bias. The half-span sets the
-scale against 9.81 m/s² (override with `--gravity`). Gyro bias is the mean
-of the six stationary means. This assumes orthogonal axes. Compare absolute
-gravity errors and gyro magnitudes on each held-out run. Reject the fit if
-the errors do not improve beyond repeat measurement variation.
-
-For noise, extract a long motionless recording (allow about 28 GB/hour).
 Repeat on independent segments. The Allan CSV gives averaging seconds τ
 and six overlapping deviations σ in input order. On log-log axes estimate
 white noise density as σ√τ over a slope −½ interval and bias random walk
@@ -543,13 +537,15 @@ Replay keeps OpenVINS noise settings fixed.
 
 ### Estimate geometry and timing
 
+Use the capture shell function above and a stationary profile.
 Record a measured, fixed AprilGrid in both cameras while moving the camera
 by hand through varied rotations and translations on all axes. Cover the
 image corners and vary depth. Save a second sequence for validation.
 
 ```sh
-python oak_calibration.py replay grid.bin profile.json > corrected-grid.bin
-python oak_calibration.py target corrected-grid.bin grid
+oak_calibrate record "$run/grid.bin" 65 > "$run/grid.log"
+oak_calibrate replay "$run/grid.bin" "$run/profile.json" > "$run/corrected-grid.bin" &&
+  oak_calibrate target "$run/corrected-grid.bin" "$run/grid"
 ```
 
 Use only the stationary corrections for this export. The resulting
@@ -561,7 +557,7 @@ camera-IMU calibration tools with the measured grid dimensions, 200 Hz IMU
 rate and measured noise coefficients. Use 640×400 pinhole images with
 zero distortion and the printed intrinsics because capture already remaps
 them. Keep those intrinsics fixed for the camera-IMU fit. Compare stereo
-baseline and both transforms against the printed factory matrices. Check
+baseline and both transforms against the recorded matrices. Check
 reprojection errors on the reserved sequence and repeat the time fit.
 Discard inconsistent fits or fits with poorly constrained translation.
 
@@ -570,24 +566,22 @@ Add optional keys to a copy of the JSON profile for motion replay:
 - `T_cam_imu` holds two 3×4 arrays in CAM_B, CAM_C order. Each maps a native
   IMU point to camera coordinates as R times point plus translation in metres.
   Use the first three rows of each homogeneous matrix. This replaces both
-  factory transforms. Never rotate raw measurements separately.
+  recorded transforms. Never rotate raw measurements separately.
 - `imu_minus_camera_s` is the IMU timestamp minus camera timestamp for the
   same event, limited to ±0.1 s. Replay subtracts it from IMU times and skips
   frames outside IMU coverage. Omission preserves original timing.
 
 ### Compare the same held-out motion
 
-Record a separate run starting at rest. Track a rigidly attached marker with
+Use the independent motion recording from the replay steps. Track a rigidly attached marker with
 an independent synchronized camera. Convert marker poses to IMU poses using
 the measured rigid transform. Supply a header and rows of device seconds,
 XYZ metres and unit XYZW Hamilton quaternions rotating IMU to world in
-`reference.csv`. Check reference gaps and synchronization independently.
+`$run/reference.csv`. Check reference gaps and synchronization independently.
 
 ```sh
-../../bazel-bin/third_party/open_vins/live factory.csv < motion.bin
-python oak_calibration.py replay motion.bin measured.json > measured.bin
-../../bazel-bin/third_party/open_vins/live measured.csv < measured.bin
-uv run --no-project --with numpy --with scipy python oak_compare.py reference.csv factory.csv measured.csv
+uv run --no-project --with numpy --with scipy python oak_compare.py \
+  "$run/reference.csv" "$run/baseline.csv" "$run/candidate.csv"
 ```
 
 The comparison uses exact common pose times inside reference coverage,
@@ -601,8 +595,8 @@ cannot establish that the correction improves odometry.
 
 ### Check camera elevation and turn direction before driving
 
-The camera looks along optical +Z, with +X right and +Y down. On this
-mount optical forward should point horizontally along robot +X. A resting
+The camera looks along optical +Z, with +X right and +Y down. Measure the
+actual mounting pitch. Use a negative elevation for a downward tilt. A resting
 accelerometer measures specific force pointing up. Rotate its mean once
 with the IMU-to-camera matrix in the recording. The elevation is the angle
 of that vector above the camera XY plane. Camera roll cannot change it.
@@ -640,7 +634,7 @@ uses the same accelerometer at startup.
 Example with synthetic times, a 35° left turn and a 1° tolerance:
 
 ```sh
-uv run --no-project --with numpy --with scipy python -B oak_axes.py bench.bin bench.csv \
+uv run --no-project --with numpy --with scipy python -B oak_axes.py "$run/candidate.bin" "$run/candidate.csv" \
   --camera B --still-end 8 --elevation 0 --tolerance 1 --turn 10 12 0 -35 0
 ```
 
@@ -651,6 +645,13 @@ An out-of-tolerance result exits nonzero. Stop and resolve failures before
 driving. Passing does not establish translation accuracy or visual tracking.
 Check the visual update flag and retain the independent translation,
 90° turn and return checks.
+
+Run the offline checks from `third_party/open_vins` without a camera.
+
+```sh
+uv run --no-project --with numpy --with scipy --with opencv-python-headless \
+  python -B -m unittest oak_rotation_test oak_axes_test oak_calibration_test
+```
 
 See the [offline regression results](oak_axes_evidence.md) for the measured
 elevation discrepancy and synthetic fixtures.
