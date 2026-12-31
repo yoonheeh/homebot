@@ -131,6 +131,7 @@ class Worker:
         self.stream_id = stream_id
         self.executor = executor
         self.pending = None
+        self.dataset = None
         self.seq = 0
         self.last = -math.inf
 
@@ -140,9 +141,13 @@ class Worker:
     def offer(self, stamp, images):
         if self.pending is not None:
             if not self.pending.done():
+                if self.dataset:
+                    self.dataset.event("depth", stamp, "busy")
                 return
             self.pending.result()
         if stamp - self.last < 0.3:
+            if self.dataset:
+                self.dataset.event("depth", stamp, "throttled")
             return
         self.pending = self.executor.submit(self.send, self.seq, stamp, images)
         self.seq += 1
@@ -160,6 +165,8 @@ class Worker:
                 z,
             )
         )
+        if self.dataset:
+            self.dataset.event("depth", stamp, "published", seq)
 
 
 def capture_with_depth(capture, stream_id, connect, *args):
