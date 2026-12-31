@@ -65,6 +65,27 @@ def pose(t, x, y, z, qx, qy, qz, qw, initialized, mount=None):
     return Pose(t, x, y, z, heading, initialized, q, forward)
 
 
+def camera_forward(profile):
+    """Keep the IMU origin and use CAM_B optical +Z as robot forward."""
+    import numpy as np
+
+    matrices = np.asarray(
+        profile.get("T_cam_imu") if isinstance(profile, dict) else None, dtype=object
+    )
+    if matrices.shape != (2, 3, 4) or not all(map(_number, matrices.flat)):
+        raise ValueError("Expected two finite 3x4 T_cam_imu matrices (CAM_B, CAM_C)")
+    rotations = matrices[:, :, :3].astype(float)
+    for r in rotations:
+        if (
+            np.max(np.abs(r)) > 1.001
+            or not np.allclose(r.T @ r, np.eye(3), atol=1e-4)
+            or np.linalg.det(r) < 0
+        ):
+            raise ValueError("Invalid rotation in T_cam_imu")
+    forward = rotations[0, 2]
+    return [0, 0, 0, *(forward / np.linalg.norm(forward)).tolist()]
+
+
 def replay(file):
     rows = csv.reader(file)
     if next(rows, None) != HEADER:
@@ -108,7 +129,7 @@ class Trail:
         self.current = p
 
 
-def draw(ax, trail, now, mode, grid=None, frame="IMU"):
+def draw(ax, trail, now, mode, grid=None, frame="IMU", calibrated=False):
     ax.clear()
     ax.set(xlabel="Local X (m)", ylabel="Local Y (m)", aspect="equal")
     ax.grid(color="#dae2e8", alpha=0.25 if grid else 1)
@@ -182,8 +203,9 @@ def draw(ax, trail, now, mode, grid=None, frame="IMU"):
             xytext=(p.x, p.y),
             arrowprops=dict(arrowstyle="-|>", color=ink, lw=2, mutation_scale=16),
         )
+    direction = "Robot +X (CAM_B +Z)" if calibrated else f"{frame} +X"
     ax.set_xlabel(
-        f"Local X (m)    |    {frame} +X heading {angle}\nDevice {p.t:.3f} s    ·    {frame} XYZ ({p.x:.3f}, {p.y:.3f}, {p.z:.3f}) m"
+        f"Local X (m)    |    {direction} heading {angle}\nDevice {p.t:.3f} s    ·    {frame} XYZ ({p.x:.3f}, {p.y:.3f}, {p.z:.3f}) m"
     )
 
 
@@ -397,7 +419,13 @@ def main():
         action="store_true",
         help="show matching occupancy snapshots with --zenoh",
     )
-    parser.add_argument(
+    geometry = parser.add_mutually_exclusive_group()
+    geometry.add_argument(
+        "--calibration",
+        metavar="PATH",
+        help="OAK calibration JSON for CAM_B forward at the IMU origin",
+    )
+    geometry.add_argument(
         "--mount",
         type=float,
         nargs=6,
@@ -438,6 +466,15 @@ def main():
             "--mount requires --map, finite translation and unit forward vector"
         )
     frame = "Chassis" if args.mount else "IMU"
+    calibrated = args.calibration is not None
+    if calibrated:
+        if not args.map:
+            parser.error("--calibration requires --zenoh --map")
+        try:
+            with open(args.calibration, encoding="utf8") as file:
+                args.mount = camera_forward(json.load(file))
+        except (OSError, ValueError, OverflowError, RecursionError) as error:
+            parser.error(f"Invalid --calibration: {error}")
     trail = Trail()
     if not args.rerun:
         import matplotlib.pyplot as plt
@@ -464,7 +501,9 @@ def main():
             if args.rerun:
                 from native_view import NativeView
 
-                native = NativeView(frame, args.depth, args.save_rrd, args.trail)
+                native = NativeView(
+                    frame, args.depth, args.save_rrd, args.trail, calibrated
+                )
                 stack.callback(native.close)
             drain = _subscribe(stack, session, sub, args.map, native)
             if native:
@@ -488,7 +527,9 @@ def main():
                 mode = f"Zenoh {sub.source}"
             if args.map and sub.grid is None:
                 mode += "   |   Waiting for matching grid"
-            draw(ax, trail, now, mode, sub.grid if args.map else None, frame)
+            draw(
+                ax, trail, now, mode, sub.grid if args.map else None, frame, calibrated
+            )
             plt.pause(0.08)
 
 

@@ -276,3 +276,32 @@ class OrientationTest(unittest.TestCase):
         mounted = Subscriber(Trail(), [0, 0, 1, 0, 1, 0], True)
         mounted.receive(0, message(1, q_global_to_imu_jpl_xyzw=[0.5] * 4))
         self.assertEqual(mounted.trail.current.axes, ((0, 0, 1),))
+
+
+class CalibrationTest(unittest.TestCase):
+    def test_camera_forward(self):
+        from viewer import camera_forward
+
+        matrix = [[0, 0, 1, 0.11], [1, 0, 0, 0], [0, 1, 0, 0.23]]
+        profile = {"T_cam_imu": [matrix, [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]]]}
+        mount = camera_forward(profile)
+        s = Subscriber(Trail(), mount, True)
+        s.receive(
+            0,
+            message(
+                0,
+                position_m=[1, 2, 3],
+                q_global_to_imu_jpl_xyzw=[0, 0, 2**-0.5, 2**-0.5],
+            ),
+        )
+        p = s.trail.current
+        self.assertEqual((p.x, p.y, p.z), (1, 2, 3))
+        self.assertAlmostEqual(p.axes[0][0], -1)
+        self.assertAlmostEqual(abs(p.heading), 180)
+        for bad in [
+            {},
+            {"T_cam_imu": [matrix]},
+            {"T_cam_imu": [matrix, [[0] * 4] * 3]},
+        ]:
+            with self.assertRaises(ValueError):
+                camera_forward(bad)

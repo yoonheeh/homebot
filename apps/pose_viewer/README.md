@@ -32,6 +32,12 @@ The viewer pairs each `homebot/openvins/grid/v1` snapshot with an exact pose str
 
 Each snapshot starts with a UTF-8 JSON header and a newline, then one byte per cell (0 unknown, 1 free, 2 occupied). The first row starts at the lower-left outer corner `origin_xy_m`. Columns increase X and rows increase Y by `resolution_m`.
 
+### Use the camera to measure forward
+
+When the robot’s forward axis matches the CAM_B optical axis, append `--calibration PATH` to either Zenoh map viewer. Use the [OAK calibration JSON](../../infrastructure/tools/calibration/oakd/README.md) with two 3×4 `T_cam_imu` matrices in CAM_B, CAM_C order. The third rotation row of CAM_B gives optical +Z in IMU coordinates. The viewer rotates this direction into local coordinates before projecting onto XY.
+
+The position and optional trail still refer to the IMU origin. The arrow shows robot +X. Rerun places the labels in the status panel so they stay clear of the arrow. To display a measured chassis origin instead, use `--mount` alone. The two options are mutually exclusive.
+
 ### Reproduce the turn and expansion without hardware
 
 Run from the checkout root with Python 3.12, Matplotlib and eclipse-zenoh 1.10.2. For an isolated shell use `uv run --no-project --isolated --python 3.12 --with matplotlib --with eclipse-zenoh==1.10.2 /bin/zsh -f`.
@@ -62,7 +68,7 @@ The 3D view draws the grid on local Z = 0 as a reference plane. By default it sh
 
 The separate top-down panel shows local +X to the right and +Y up. It labels the current position with the grid freshness and cell size. A stale grid turns the marker orange. The arrow shows the horizontal projection of +X and disappears when it is vertical. The plane does not measure floor height. For large grids the texture includes two cells of padding around known cells where available. The status panel reports initialization, heading, reset count and independent receipt ages.
 
-With `--depth`, the viewer matches `homebot/openvins/depth/v1` to the pose stream and exposure time. The image shows optical depth in metres. The separate cloud uses the camera intrinsics to project positive, finite samples into camera coordinates (+X right, +Y down, +Z forward). It samples at most 256 rows and columns. Points are not accumulated in the local map.
+With `--depth`, the viewer matches `homebot/openvins/depth/v1` to the pose stream and exposure time. The image uses a fixed 0–5 m color range so distant outliers do not hide nearby detail. Recorded depths and camera points retain their measured values. The separate cloud uses the camera intrinsics to project positive, finite samples into camera coordinates (+X right, +Y down, +Z forward). It samples at most 256 rows and columns. Points are not accumulated in the local map.
 
 Append `--save-rrd /tmp/live.rrd` to record without opening a GUI. To test without publishers or a display, run
 

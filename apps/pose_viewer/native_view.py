@@ -60,7 +60,8 @@ def _cloud(pixels, intrinsics):
 
 
 class NativeView:
-    def __init__(self, frame, depth, path, trail=False):
+    def __init__(self, frame, depth, path, trail=False, calibrated=False):
+        self.calibrated = calibrated
         self.show_trail = trail
         self.frame = frame
         self.show_depth = depth
@@ -157,7 +158,7 @@ class NativeView:
                 )
             ):
                 self.depth = item
-                rr.log("depth", rr.DepthImage(pixels, meter=1))
+                rr.log("depth", rr.DepthImage(pixels, meter=1, depth_range=[0, 5]))
                 points = _cloud(pixels, m["intrinsics"])
                 rr.log(
                     "camera/points",
@@ -180,9 +181,13 @@ class NativeView:
                     "Initialized" if p.initialized else "Uninitialized",
                     "Tracking quality unknown",
                     f"XYZ (m): {p.x:.3f}, {p.y:.3f}, {p.z:.3f}",
-                    f"+X heading: {heading}",
+                    f"Robot +X heading: {heading}"
+                    if self.calibrated
+                    else f"+X heading: {heading}",
                     "Axes: X red, Y green, Z blue"
                     if p.chassis_forward is None
+                    else "IMU origin · CAM_B +Z forward"
+                    if self.calibrated
                     else "Measured +X only",
                     f"Device: {p.t:.3f} s",
                 ]
@@ -193,6 +198,8 @@ class NativeView:
                 stale = now - self.grid.received >= TIMEOUT
                 color = [240, 103, 32] if stale else [0, 139, 139]
                 label = f"{self.frame} · {'STALE grid' if stale else 'fresh grid'} · {res:g} m/cell"
+                if self.calibrated:
+                    lines.append(f"Grid scale: {res:g} m/cell")
                 rr.log(
                     "map/current",
                     rr.Points2D(
@@ -200,7 +207,7 @@ class NativeView:
                         colors=[color],
                         radii=rr.Radius.ui_points(5),
                         labels=[label],
-                        show_labels=True,
+                        show_labels=not self.calibrated,
                     ),
                 )
                 if p.heading is None:
@@ -236,7 +243,12 @@ class NativeView:
         color = [13, 164, 157] if p.initialized else [245, 155, 45]
         rr.log(
             "local/position",
-            rr.Points3D([pos], colors=[color], radii=0.045, labels=[self.frame]),
+            rr.Points3D(
+                [pos],
+                colors=[color],
+                radii=0.045,
+                labels=None if self.calibrated else [self.frame],
+            ),
         )
         axes = p.axes
         rr.log(
@@ -245,7 +257,7 @@ class NativeView:
                 origins=[pos] * len(axes),
                 vectors=0.35 * np.asarray(axes),
                 colors=[[232, 55, 46], [36, 178, 72], [52, 110, 244]][: len(axes)],
-                labels=["+X", "+Y", "+Z"][: len(axes)],
+                labels=None if self.calibrated else ["+X", "+Y", "+Z"][: len(axes)],
                 radii=0.012,
             ),
         )
