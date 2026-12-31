@@ -49,10 +49,10 @@ def performance(rows):
 def resources(run):
     survivor = str(run["events"][0]["sub" if run["case"] == "publisher" else "pub"])
     samples = run["samples"]
-    live = [s["kib"][survivor] for s in samples if s["phase"] == "observed"]
+    live = [s["kib"].get(survivor) for s in samples if s["phase"] == "observed"]
 
     def series(*keys):
-        return [sum(m[k] for k in keys) for m in live]
+        return [sum(m[k] for k in keys) if m else None for m in live]
 
     zenoh = [
         [v for name, v in s["segments"].items() if name.endswith(".zenoh")]
@@ -68,7 +68,7 @@ def resources(run):
     )
 
 
-def continuity(run):
+def continuity(run, require_shm=True):
     """Also check traffic between event boundaries, including the original reader."""
     require_success(run)
     sends = {}
@@ -83,7 +83,7 @@ def continuity(run):
             elif r["kind"] == "rx":
                 arrivals[p["pid"]].append(r)
             elif r["links"] and (
-                not r["negotiated"]
+                (require_shm and not r["negotiated"])
                 or any(
                     not ep.startswith("tcp/127.0.0.1:")
                     for pair in r["links"]
@@ -97,7 +97,8 @@ def continuity(run):
             key = (r["gen"], r["id"])
             if (
                 not r["valid"]
-                or not 0 <= r["t"] - r["sent"]
+                or r["length"] != run["size"] + 16
+                or r["t"] < r["sent"]
                 or sends.get(key) != r["sent"]
                 or (previous and key <= previous)
             ):
@@ -106,6 +107,19 @@ def continuity(run):
     first = run["events"][0]
     original = arrivals[first["sub"]]
     result = dict(sends=len(sends), receipts=sum(map(len, arrivals.values())))
+    # Include the last receipt before the request, even during the drain interval.
+    interruption = []
+    for prior, event in zip(run["events"], run["events"][1:]):
+        before = arrivals[prior["anchor"] or prior["sub"]]
+        after = arrivals[event["anchor"] or event["sub"]]
+        last = max(r["t"] for r in before if r["t"] < event["start"])
+        first_next = min(
+            r["t"]
+            for r in after
+            if r["t"] >= event["start"] and r["gen"] == event["gen"]
+        )
+        interruption.append(first_next - last)
+    result["boundary_ms"] = ms(interruption)
     if run["case"] == "join":
         for event in run["events"][1:]:
             if not original[0]["t"] < event["start"] < event["end"] < original[-1]["t"]:
@@ -121,6 +135,17 @@ def continuity(run):
             ),
         )
     return result
+
+
+def observed_continuity(run):
+    # A negative result is still a measurement. Keep the strict host assertions.
+    try:
+        return continuity(run)
+    except (AssertionError, ValueError) as error:
+        return dict(
+            failure=str(error),
+            timeouts=[e["index"] for e in run["events"] if e.get("timeout")],
+        )
 
 
 def report(path):
@@ -144,7 +169,7 @@ def report(path):
                 errors=[r["errors"] for r in runs],
                 initial=performance([r["summary"][0] for r in runs]),
                 later=performance([s for r in runs for s in r["summary"][1:]]),
-                continuity=[continuity(r) for r in runs],
+                continuity=[observed_continuity(r) for r in runs],
                 memory=[resources(r) for r in runs],
             )
 

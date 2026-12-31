@@ -1,6 +1,7 @@
 """Run independent Zenoh peers and retain the observations needed for replay."""
 
 import argparse
+from contextlib import ExitStack
 import json
 import os
 import hashlib
@@ -101,15 +102,17 @@ class Trial:
         p.record.update(exit=p.returncode, end=now())
         if p.returncode != (-signal.SIGKILL if kill else 0):
             self.errors.append(f"unexpected exit {p.pid}: {p.returncode}")
-        self.rows(p)
-        if p.reader.read():
-            self.errors.append(f"partial record {p.pid}")
-        p.reader.close()
+        with p.reader:
+            self.rows(p)
+            if p.reader.read():
+                self.errors.append(f"partial record {p.pid}")
 
     def __exit__(self, *args):
         try:
-            for p in reversed(self.children):
-                self.stop(p)
+            # Reap earlier peers even if a later peer emitted malformed JSON.
+            with ExitStack() as cleanup:
+                for p in self.children:
+                    cleanup.callback(self.stop, p)
             self.sample("exit")
             if self.shm:
                 time.sleep(1)

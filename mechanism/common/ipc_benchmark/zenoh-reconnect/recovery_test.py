@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
+import io
 import os
 import signal
 import sys
 import unittest
 from pathlib import Path
 
+from report import continuity
 from run import Trial, analyze, require_success
 
 PEER = str(Path(sys.argv.pop(1)).resolve())
@@ -17,7 +19,14 @@ class Recovery(unittest.TestCase):
                 with self.subTest(size=size, case=case):
                     trial = Trial(PEER, size, case)
                     result = trial.run(1, 3)
-                    require_success(result)
+                    continuity(result, require_shm=False)
+                    if case == "join":
+                        rows = result["peers"][1]["rows"]
+                        rows.append(
+                            next(r for r in reversed(rows) if r["kind"] == "rx")
+                        )
+                        with self.assertRaises(ValueError):
+                            continuity(result, require_shm=False)
                     self.assertEqual(len(result["events"]), 2)
                     self.assertTrue(all(p.poll() is not None for p in trial.children))
 
@@ -55,6 +64,18 @@ class Recovery(unittest.TestCase):
                 trial.wait(lambda: False, 0.1)
         self.assertEqual(p.returncode, -signal.SIGKILL)
         self.assertTrue(trial.errors)
+        self.assertFalse(trial.directory.exists())
+
+    def test_malformed_log_cleanup(self):
+        trial = Trial(PEER, 384000, "stop")
+        with self.assertRaises(ValueError):
+            with trial:
+                sub = trial.start("sub", True)
+                pub = trial.start("pub", False)
+                pub.reader.close()
+                pub.reader = io.BytesIO(b"malformed\n")
+        self.assertIsNotNone(sub.returncode)
+        self.assertIsNotNone(pub.returncode)
         self.assertFalse(trial.directory.exists())
 
     def test_early_failure(self):

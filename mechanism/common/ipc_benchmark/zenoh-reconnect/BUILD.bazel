@@ -28,5 +28,5 @@ sh_test(
     size = "medium",
     srcs = ["recovery_test.py"],
     args = ["$(location :peer)"],
-    data = [":peer", "run.py"],
+    data = [":peer", "report.py", "run.py"],
 )
