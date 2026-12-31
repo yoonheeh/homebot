@@ -359,3 +359,68 @@ class LiveTest(unittest.TestCase):
         self.assertFalse(feed(m, pair(5, B, pose={"position_m": [0, 0, 3]})))
         np.testing.assert_array_equal(before, m.cells)
         self.assertTrue(feed(m, pair(6)))
+
+    def test_dense_wall_confirmation_and_clearing(self):
+        def frame(t, depths, stream=A):
+            return pair(
+                t,
+                stream,
+                pixels=depths,
+                depth={"width": 1, "height": 5, "intrinsics": [10, 10, 0, 2]},
+            )
+
+        m = live.Mapper(0)
+        wall = (1,) * 5
+        near = (1, 11)
+        far = (1, 21)
+        hits, free = feed(m, frame(1, wall))[0][1]
+        self.assertFalse(hits)
+        self.assertNotIn(near, free)
+        self.assertIn((1, 10), free)
+        self.assertEqual(feed(m, frame(2, wall))[0][1][0], {near})
+        self.assertEqual(feed(m, frame(3, (2,) * 5))[0][1][0], {near})
+        hits, free = feed(m, frame(4, (2,) * 5))[0][1]
+        self.assertEqual(hits, {far})
+        self.assertIn(near, free)
+        self.assertFalse(feed(m, frame(5, wall, B))[0][1][0])
+        self.assertEqual(feed(m, frame(6, wall, B))[0][1][0], {near})
+
+    def test_dense_floor_and_repeated_speckle(self):
+        m = live.Mapper(0)
+        for t in range(6):
+            # Center pixel is an isolated obstacle. Bottom pixel is 6 cm
+            # above or below the supplied floor. Neither supports a wall.
+            pixels = (np.nan, np.nan, 1, np.nan, 2.2 if t % 2 else 2.8)
+            result = feed(
+                m,
+                pair(
+                    t,
+                    pixels=pixels,
+                    depth={"width": 1, "height": 5, "intrinsics": [10, 10, 0, 2]},
+                ),
+            )
+            self.assertTrue(result)
+            self.assertFalse(result[0][1][0])
+
+    def test_dense_wall_survives_scattered_ranges(self):
+        m = live.Mapper(0)
+        for t in range(12):
+            image = np.full((7, 9), np.nan)
+            image[:, 4] = 2
+            image[3, :4] = 1 + t * 0.2
+            image[3, 5:] = 3 - t * 0.1
+            # The lowest row projects 25 cm below the floor.
+            image[6, :] = 2.5
+            result = feed(
+                m,
+                pair(
+                    t,
+                    pixels=image,
+                    depth={"width": 9, "height": 7, "intrinsics": [10, 10, 4, 3]},
+                ),
+            )
+            self.assertEqual(len(result), 1)
+            hits, free = result[0][1]
+            self.assertEqual(hits, {(1, 21)} if t else set())
+            self.assertTrue(all(x == 1 for x, y in free))
+            self.assertEqual(m.previous.nbytes, m.cells.nbytes)

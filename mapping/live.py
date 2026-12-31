@@ -3,6 +3,9 @@
 Run python -m mapping.live --floor-m 0 with numpy and eclipse-zenoh 1.10.2.
 Depth is little-endian float32 optical Z in meters. Each grid starts with
 one JSON line, then uint8 rows from low to high Y (unknown 0, free 1, hit 2).
+Dense images need three samples at least 10 cm above the floor spanning
+8 cm vertically in a cell, twice in a row. Thin or low objects can be missed.
+Single-row scans report endpoints immediately. Two clear views remove a hit.
 A usable pair from an unseen stream starts a new run. UUIDs cannot identify delayed
 runs that this mapper never saw, including those before mapper startup.
 Mapper restart clears cells and keeps the depth sequence in grid headers.
@@ -23,7 +26,7 @@ from contextlib import contextmanager
 import numpy as np
 import zenoh
 
-from mapping.grid import replay
+from mapping.grid import ray, replay
 
 logger = logging.getLogger(__name__)
 POSE = "homebot/openvins/pose/v1"
@@ -128,6 +131,40 @@ def parse(key, raw):
     return h["stream_id"], seq, t, pose(h) if key == POSE else depth(h, body)
 
 
+def dense_observations(image, intrinsics, center, rotation, resolution, floor):
+    """Count each cell once per exposure, regardless of the number of rays."""
+    if not floor + 0.05 <= center[2] <= floor + 1:
+        return set(), set()
+    v, u = np.nonzero((image > 0) & (image <= 5))
+    z = image[v, u]
+    fx, fy, cx, cy = intrinsics
+    camera = np.column_stack(((u - cx) * z / fx, (v - cy) * z / fy, z))
+    world = camera @ rotation.T + center
+    heights = world[:, 2] - floor
+    # Floor returns can clear space but cannot create an obstacle. Ignore
+    # returns well below the floor instead of tracing rays to spurious depths.
+    valid = (heights >= -0.10) & (heights <= 1)
+    heights = heights[valid]
+    xy = np.floor(np.round(world[valid, :2] / resolution, 12)).astype(int)
+    cells, indices = np.unique(xy, axis=0, return_inverse=True)
+    indices = indices.ravel()
+    low = np.full(len(cells), np.inf)
+    high = np.full(len(cells), -np.inf)
+    above = heights >= 0.10
+    np.minimum.at(low, indices[above], heights[above])
+    np.maximum.at(high, indices[above], heights[above])
+    supported = (high - low >= 0.08) & (
+        np.bincount(indices[above], minlength=len(cells)) >= 3
+    )
+    ground = np.bincount(indices[~above], minlength=len(cells)) > 0
+    start = tuple(np.floor(np.round(center[:2] / resolution, 12)).astype(int).tolist())
+    hits = set(map(tuple, cells[supported].tolist()))
+    free = set(map(tuple, cells[ground].tolist()))
+    for end in hits | free:
+        free.update(ray(start, end))
+    return hits, free - hits
+
+
 class Mapper:
     def __init__(self, floor, resolution=0.1):
         if not number(floor) or resolution not in (0.1, 0.25):
@@ -136,6 +173,7 @@ class Mapper:
         self.resolution = resolution
         side = round(20 / resolution)
         self.cells = np.zeros((side, side), np.uint8)
+        self.previous = np.zeros_like(self.cells)
         self.stream = None
         self.retired = set()
         self.pending = {}
@@ -200,28 +238,44 @@ class Mapper:
         )
 
     def integrate(self, t, imu, data):
-        hits, free, _ = replay(data, {t: imu}, self.resolution, self.floor)
-        if not hits:
+        transform = data["imu_to_camera"]
+        rotation = imu[1] @ transform[:, :3].T
+        center = imu[0] - rotation @ transform[:, 3]
+        image = data["depth_m"][0]
+        scan = image.shape[0] == 1
+        if scan:
+            # A one-row range scan cannot supply vertical support.
+            hits, free, _ = replay(data, {t: imu}, self.resolution, self.floor)
+        else:
+            hits, free = dense_observations(
+                image, data["intrinsics"], center, rotation, self.resolution, self.floor
+            )
+        if not hits and not free:
             if not self.pending:
                 self.candidate = None
             return None
+        side = len(self.cells)
         if self.candidate:
             if self.stream:
                 self.retired.add(self.stream)
             self.stream, _, self.last = self.candidate
             self.candidate = None
             self.cells.fill(0)
-            self.origin = None
-        side = len(self.cells)
-        if self.origin is None:
-            transform = data["imu_to_camera"]
-            center = imu[0] - imu[1] @ transform[:, :3].T @ transform[:, 3]
+            self.previous.fill(0)
             self.origin = np.floor(center[:2] / self.resolution).astype(int) - side // 2
+
+        # One clear view marks unknown space free. Require two consecutive
+        # observations to remove an obstacle or confirm a dense depth hit.
+        observed = np.zeros_like(self.cells)
         for label, points in ((1, free), (2, hits)):
             if points:
                 xy = np.array(list(points)) - self.origin
                 x, y = xy[((xy >= 0) & (xy < side)).all(axis=1)].T
-                self.cells[y, x] = np.maximum(self.cells[y, x], label)
+                observed[y, x] = label
+        repeated = observed == self.previous
+        self.cells[(observed == 1) & ((self.cells == 0) | repeated)] = 1
+        self.cells[(observed == 2) & (scan | repeated)] = 2
+        self.previous = observed
         h = {
             "version": 1,
             "stream_id": self.stream,
