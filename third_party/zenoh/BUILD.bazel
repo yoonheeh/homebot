@@ -1,1 +1,4 @@
-exports_files(["zenoh.BUILD.bazel"])
+exports_files([
+    "host.BUILD.bazel",
+    "zenoh.BUILD.bazel",
+])

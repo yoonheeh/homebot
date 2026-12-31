@@ -63,7 +63,8 @@ Late subscribers can miss the beginning of a run.
 ## Publish during capture
 
 Follow the [Firefly build and reservation instructions](README.md#live-stereo-and-imu-on-firefly).
-Copy `pose_stream.py` alongside `oak_live.py` and `live`. Start the subscriber
+For standalone capture, copy `infrastructure/tools/calibration/oakd/capture.py`
+and `pose_stream.py` alongside `oak_live.py` and `live`. Start the subscriber
 first. Use a fresh CSV filename on each run.
 
 ```sh

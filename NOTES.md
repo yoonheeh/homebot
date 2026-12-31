@@ -101,11 +101,11 @@ To verify model accuracy quantitatively against a COCO-mini subset (50 images):
 
 1. **Setup Dataset** (first time only):
    ```bash
-   ssh firefly@88.88.88.165 "cd homebot && /home/firefly/.local/bin/uv run scripts/setup_eval_dataset.py"
+   ssh -F config/firefly.ssh homebot-firefly "cd homebot && ~/.local/bin/uv run scripts/setup_eval_dataset.py"
    ```
 2. **Run Evaluation**:
    ```bash
-   ssh firefly@88.88.88.165 "cd homebot && /home/firefly/.local/bin/uv run scripts/evaluate_model.py"
+   ssh -F config/firefly.ssh homebot-firefly "cd homebot && ~/.local/bin/uv run scripts/evaluate_model.py"
    ```
 
 ### Current Baseline (yolov5s-640-640.rknn)
@@ -154,9 +154,9 @@ To develop and test on the Rockchip (Firefly) board:
    ```
 3. **Pull from the board**:
    ```bash
-   ssh firefly@88.88.88.165 "cd homebot && git pull"
+   ssh -F config/firefly.ssh homebot-firefly "cd homebot && git pull"
    ```
 4. **Run the script** on the board:
    ```bash
-   ssh firefly@88.88.88.165 "cd homebot && /home/firefly/.local/bin/uv run scripts/test_inference.py"
+   ssh -F config/firefly.ssh homebot-firefly "cd homebot && ~/.local/bin/uv run scripts/test_inference.py"
    ```

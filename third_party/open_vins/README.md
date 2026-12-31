@@ -236,12 +236,16 @@ bazel build --config=arm64 -c opt //third_party/open_vins:live
 ```
 
 With permission and an exclusive Firefly reservation, copy
-`bazel-bin/third_party/open_vins/live` and `third_party/open_vins/oak_live.py`
+`bazel-bin/third_party/open_vins/live`, `third_party/open_vins/oak_live.py`
+and `infrastructure/tools/calibration/oakd/capture.py`
 into the same temporary directory on the board. From there run
 
 ```sh
 /home/firefly/.local/bin/uv run --no-project --with depthai==3.13.0 --with opencv-python-headless python oak_live.py --seconds 60 --output poses.csv
 ```
+
+For IMU alignment and profile generation, follow the
+[OAK-D calibration guide](../../infrastructure/tools/calibration/oakd/README.md).
 
 Use a new output filename for each run. The executable overwrites the CSV.
 Keep the camera still facing a textured scene until the first pose appears.
@@ -340,3 +344,59 @@ point travel was 0.036 pixels per frame and never exceeded 0.059 pixels.
 The gyro peaked at 0.0109 rad/s. This provides a stationary baseline.
 No physical rotation was confirmed. Calibration is tracked in
 [#82](https://github.com/yoonheeh/homebot/issues/82).
+
+## Replay an OAK-D recording
+
+Follow the [OAK-D calibration guide](../../infrastructure/tools/calibration/oakd/README.md)
+to record `motion.bin` and generate `rotation.json` for the same device.
+The live launcher reads the device settings. Use the commands below to
+test a saved profile offline without changing those settings. From the
+repository root on the replay machine, build the native executable. Set
+`run` to the folder containing `motion.bin` and `rotation.json`. Choose
+fresh output names if you need to retain a previous replay.
+
+```sh
+bazel build -c opt //third_party/open_vins:live
+cd third_party/open_vins
+run=/path/to/copied-run
+live=../../bazel-bin/third_party/open_vins/live
+"$live" "$run/baseline.csv" < "$run/motion.bin" > "$run/baseline.log" 2>&1
+uv run --no-project --with numpy python ../../infrastructure/tools/calibration/oakd/calibration.py replay \
+  "$run/motion.bin" "$run/rotation.json" > "$run/candidate.bin" &&
+  "$live" "$run/candidate.csv" < "$run/candidate.bin" > "$run/candidate.log" 2>&1
+tail -n 1 "$run/baseline.log" "$run/candidate.log"
+```
+
+Check that both logs report frames and poses. Compare timestamps and the
+`initialized` column in both CSVs. Check the candidate against
+[measured turns](../../infrastructure/tools/calibration/oakd/README.md#check-camera-elevation-and-turn-direction-before-driving)
+and [independent reference poses](#compare-the-same-held-out-motion).
+A smaller fitting residual alone cannot establish pose accuracy.
+
+### Compare the same held-out motion
+
+Use the independent motion recording from the replay steps. Track a rigidly attached marker with
+an independent synchronized camera. Convert marker poses to IMU poses using
+the measured rigid transform. Supply a header and rows of device seconds,
+XYZ metres and unit XYZW Hamilton quaternions rotating IMU to world in
+`$run/reference.csv`. Check reference gaps and synchronization independently.
+
+```sh
+uv run --no-project --with numpy --with scipy python oak_compare.py \
+  "$run/reference.csv" "$run/baseline.csv" "$run/candidate.csv"
+```
+
+The comparison uses exact common pose times inside reference coverage,
+linear position interpolation and spherical rotation interpolation. It
+expresses each trajectory relative to its first common pose without fitting
+scale. Check the initialized column for visual updates and inspect missing
+poses separately. Require lower position and angular RMS errors beyond
+reference uncertainty without losing tracking. Set uncertainty limits from
+repeat reference measurements before fitting. A stationary run alone
+cannot establish that the correction improves odometry.
+
+Run the comparison test from `third_party/open_vins`.
+
+```sh
+uv run --no-project --with numpy --with scipy python -B oak_compare_test.py
+```

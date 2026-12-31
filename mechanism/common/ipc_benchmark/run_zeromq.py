@@ -9,19 +9,23 @@ import shlex
 import subprocess
 import sys
 
-BOARD = "firefly@88.88.88.161"
-OPTIONS = ["-i", str(pathlib.Path.home() / ".ssh/id_ed25519_firefly"),
-           "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
-           "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=5"]
+BOARD = "homebot-firefly"
+OPTIONS = ["-F", "config/firefly.ssh"]
 BINARY = "bazel-bin/mechanism/common/ipc_benchmark/ipc_benchmark"
-CASES = [("wheel", "--payload", "wheel", 50, 500),
-         ("rgb", "--bytes", "384000", 15, 150),
-         ("depth", "--bytes", "614400", 10, 100)]
+CASES = [
+    ("wheel", "--payload", "wheel", 50, 500),
+    ("rgb", "--bytes", "384000", 15, 150),
+    ("depth", "--bytes", "614400", 10, 100),
+]
 
 
 def remote(command, check=True):
-    return subprocess.run(["ssh", *OPTIONS, BOARD, "cd ~/homebot && " + command],
-                          capture_output=True, text=True, check=check)
+    return subprocess.run(
+        ["ssh", *OPTIONS, BOARD, "cd ~/homebot && " + command],
+        capture_output=True,
+        text=True,
+        check=check,
+    )
 
 
 def timestamp():
@@ -42,16 +46,37 @@ def collect(output):
         subprocess.run(["scp", *OPTIONS, BINARY, BOARD + ":" + binary], check=True)
         for trial in range(1, 4):
             for kind, flag, value, hz, count in CASES:
-                command = shlex.join([binary, "--transport", "zeromq", flag, value,
-                                      "--hz", str(hz), "--count", str(count),
-                                      "--cpu", "process"])
+                command = shlex.join(
+                    [
+                        binary,
+                        "--transport",
+                        "zeromq",
+                        flag,
+                        value,
+                        "--hz",
+                        str(hz),
+                        "--count",
+                        str(count),
+                        "--cpu",
+                        "process",
+                    ]
+                )
                 start = timestamp()
                 result = remote(command, check=False)
-                row = dict(board=board[0], arch=board[1], revision=revision, sha256=digest,
-                           run=f"{directory}/{trial}/{kind}", kind=kind,
-                           command=command, start=start, finish=timestamp(),
-                           status=result.returncode, stdout=result.stdout,
-                           stderr=result.stderr)
+                row = dict(
+                    board=board[0],
+                    arch=board[1],
+                    revision=revision,
+                    sha256=digest,
+                    run=f"{directory}/{trial}/{kind}",
+                    kind=kind,
+                    command=command,
+                    start=start,
+                    finish=timestamp(),
+                    status=result.returncode,
+                    stdout=result.stdout,
+                    stderr=result.stderr,
+                )
                 print(json.dumps(row), file=output, flush=True)
                 print(row["run"], result.returncode, flush=True)
                 result.check_returncode()
