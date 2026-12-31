@@ -1,9 +1,12 @@
 """Run one local publisher and independent camera readers."""
 
+import ctypes
+import errno
 import json
 import os
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -24,6 +27,23 @@ def wait_for(predicate, message, timeout=5):
         time.sleep(0.01)
 
 
+def darwin_size(marker):
+    # Zenoh 1.10.2 uses the marker basename as the POSIX object name on macOS.
+    lib = ctypes.CDLL(None, use_errno=True)
+    fd = lib.shm_open(marker.name.encode(), os.O_RDONLY, 0)
+    if fd < 0:
+        if ctypes.get_errno() == errno.ENOENT:
+            return None
+        raise OSError(ctypes.get_errno(), marker.name)
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.getuid():
+            raise RuntimeError("unexpected shared memory owner")
+        return info.st_size
+    finally:
+        os.close(fd)
+
+
 class Trial:
     def __init__(self, binary, transport, image, port=0):
         self.port = port
@@ -36,6 +56,8 @@ class Trial:
 
     def __enter__(self):
         self.segments = {}
+        self.darwin = sys.platform == "darwin" and self.transport == "zenoh"
+        self.live_objects = {}
         self.preexisting = set(Path("/dev/shm").glob("*.zenoh"))
         self.tmp = tempfile.TemporaryDirectory(dir="/tmp")
         self.directory = Path(self.tmp.name)
@@ -53,7 +75,12 @@ class Trial:
         self.events.append(dict(name=name, event="launch", time=now(), cmd=cmd))
         with (self.directory / name).open("wb") as out:
             self.children[name] = subprocess.Popen(
-                cmd, stdin=subprocess.PIPE, stdout=out
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=out,
+                env=dict(os.environ, TMPDIR=str(self.directory))
+                if self.darwin
+                else None,
             )
         os.set_blocking(self.children[name].stdin.fileno(), False)
         wait_for(lambda: self.rows(name, "ready"), name + " startup", 10)
@@ -91,6 +118,15 @@ class Trial:
         self.command("pub", f"{'corrupt' if corrupt else 'send'} {i}")
 
     def remember_segments(self, p):
+        if self.darwin:
+            for marker in self.directory.glob("*.zenoh"):
+                if not marker.stem.isdecimal() or marker.is_symlink():
+                    raise RuntimeError("unexpected private SHM marker")
+                stat = marker.stat()
+                size = darwin_size(marker)
+                if size is not None:
+                    self.live_objects[marker] = (stat.st_ino, size)
+            return
         maps = Path(f"/proc/{p.pid}/maps")
         if self.transport != "zenoh" or not maps.exists():
             return
@@ -126,6 +162,20 @@ class Trial:
         if status:
             raise RuntimeError(f"{name} exited {status}")
 
+    def reclaim_darwin(self):
+        # Never run the library's system-wide orphan scan. Only touch objects
+        # observed in this trial's private TMPDIR after reaping all children.
+        lib = ctypes.CDLL(None, use_errno=True)
+        for marker, (inode, size) in self.live_objects.items():
+            current = darwin_size(marker)
+            if current is not None:
+                if current != size or marker.lstat().st_ino != inode:
+                    raise RuntimeError("shared memory identity changed")
+                if lib.shm_unlink(marker.name.encode()) != 0:
+                    raise OSError(ctypes.get_errno(), marker.name)
+            if darwin_size(marker) is not None:
+                raise RuntimeError("shared memory still accessible")
+
     def __exit__(self, *args):
         errors = []
         try:
@@ -140,6 +190,8 @@ class Trial:
                 if p.poll() is None:
                     p.kill()
                     p.wait(timeout=2)
+            if self.darwin:
+                self.reclaim_darwin()
             self.tmp.cleanup()
             # Only reclaim new segments mapped by these private peers, after waitpid.
             for path, inode in self.segments.items():

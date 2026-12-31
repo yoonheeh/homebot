@@ -5,7 +5,7 @@ import sys
 import time
 from pathlib import Path
 
-from run import Trial, wait_for
+from run import Trial, wait_for, darwin_size
 
 
 def check(t, fault):
@@ -97,6 +97,15 @@ for mode in ("zeromq", "zenoh"):
             print(mode, "healthy fanout, latest frame, cleanup and reuse passed")
         finally:
             assert not trial.directory.exists()
+            if trial.darwin:
+                assert any(size >= 16777216 for _, size in trial.live_objects.values())
+                assert all(darwin_size(marker) is None for marker in trial.live_objects)
+                print(
+                    mode,
+                    fault,
+                    len(trial.live_objects),
+                    "live SHM names verified absent after cleanup",
+                )
             for name, child in trial.children.items():
                 expected = -signal.SIGKILL if fault == "stall" and name == "b" else 0
                 assert child.returncode == expected, (name, child.returncode, expected)

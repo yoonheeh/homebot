@@ -22,7 +22,7 @@ bazel test --jobs=1 --lockfile_mode=off --nocache_test_results --test_output=all
 bazel build --jobs=1 --lockfile_mode=off --config=arm64 -c opt "//$p:subscribers"
 ```
 
-The native regression uses independent ZeroMQ and Zenoh processes. It withholds the first slow take until two fast readers have all 12 images. A viewer joins after the first publication and leaves before the last. Four negative runs per transport suppress one receipt, corrupt a payload byte, block publication during the hold or stall shutdown. The healthy run checks reuse, including the same Zenoh port. The test has completion deadlines and no hardware latency threshold.
+The native regression uses independent ZeroMQ and Zenoh processes. It withholds the first slow take until two fast readers have all 12 images. A viewer joins after the first publication and leaves before the last. Four negative runs per transport suppress one receipt, corrupt a payload byte, block publication during the hold or stall shutdown. The healthy run checks reuse, including the same Zenoh port. On macOS each trial gives its Zenoh children a private TMPDIR. It opens their named shared-memory objects read-only while live, reclaims remaining names after all children exit and verifies that reopening every name returns ENOENT. The test has completion deadlines and no hardware latency threshold.
 
 ## Repeat on Firefly
 
