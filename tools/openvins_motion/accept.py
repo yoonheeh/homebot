@@ -1,20 +1,26 @@
 """Score paired OpenVINS replays against independent measurements."""
 
 import argparse
+import builtins
 import csv
 import json
 import math
 import sys
 from hashlib import sha256
 from pathlib import Path
+from types import ModuleType
 
 import analyze
 
-# Reviewed #82 sources at a267ee5. Never import code named by a manifest.
-PIN = {
+# Each reviewed set includes all local imports used during offline analysis.
+LEGACY = {
     "oak_axes.py": "5b429b09713f8fbc179b027b6675aa90bcb404ed33f3eadfb3bd657adda589d9",
     "oak_calibration.py": "1d2d875e13427dbad9846b833c4986507c6491383c522532030f4a49c181ef14",
     "oak_compare.py": "a9c7f25f2006dce1da6ec96f3afb05a85580f392fcefe2d9b19057336e82964d",
+}
+OAKD = {
+    "axes.py": "4d7d3ea5bded0713bbf9bdc9a59ab2780115219542d27a70c464ea362a24a5f7",
+    "calibration.py": "ded75a89e584ee589d4c6b3aebbe15838549ea0362cfddd43abd1c92760da2e4",
 }
 STOPS = ("start", "still", "forward", "left", "right", "home", "rest", "pitch")
 TURNS = {"left": "forward", "right": "left", "pitch": "rest"}
@@ -57,17 +63,38 @@ def bound(x):
 
 
 def dependency(path):
+    require(path, "supply #97 8667486 or #82 a267ee5 sources")
+    present = {name for name in OAKD.keys() | LEGACY.keys() if (path / name).exists()}
     require(
-        path and all(digest(path / name) == h for name, h in PIN.items()),
-        "need pinned #82 a267ee5 sources",
+        present in (OAKD.keys(), LEGACY.keys()), "missing or mixed calibration sources"
     )
-    sys.path.insert(0, str(path.resolve()))
-    try:
-        import oak_axes
+    pins, entry = (OAKD, "axes") if present == OAKD.keys() else (LEGACY, "oak_axes")
+    sources = {}
+    for filename, expected in pins.items():
+        data = (path / filename).read_bytes()
+        require(
+            sha256(data).hexdigest() == expected,
+            f"unexpected calibration source: {filename}",
+        )
+        sources[Path(filename).stem] = data
 
-        return oak_axes
-    finally:
-        sys.path.pop(0)
+    # Keep the supplied directory off sys.path. Import only the verified bytes,
+    # ignoring cached modules, bytecode and unrelated files beside the sources.
+    modules = {}
+
+    def local_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name in sources:
+            return modules[name]
+        return builtins.__import__(name, globals, locals, fromlist, level)
+
+    for name in [n for n in sources if n != entry] + [entry]:
+        module = ModuleType(name)
+        module.__builtins__ = dict(vars(builtins), __import__=local_import)
+        exec(
+            compile(sources[name], str(path / (name + ".py")), "exec"), module.__dict__
+        )
+        modules[name] = module
+    return modules[entry]
 
 
 def unknown(reason):

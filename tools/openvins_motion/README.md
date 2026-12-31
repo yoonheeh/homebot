@@ -77,16 +77,29 @@ establish continuous tracking between observations.
 
 ## Decide whether a calibration meets measured limits
 
-Use `accept.py` for paired replays. It needs NumPy, SciPy and the three
-reviewed Python sources in #82 at commit `a267ee5`. From this directory
-point to a trusted copy of that checkout. No board connection is needed.
+Use `accept.py` for paired replays. It needs NumPy, SciPy and the
+reviewed calibration sources from either of these commits.
+
+| Commit | Directory in that checkout | Required files |
+| --- | --- | --- |
+| #97 `8667486` | `infrastructure/tools/calibration/oakd` | `axes.py`, `calibration.py` |
+| #82 `a267ee5` | `third_party/open_vins` | `oak_axes.py`, `oak_calibration.py`, `oak_compare.py` |
+
+From this directory set `OAK_AXES` to one of those directories. The report
+checks the SHA-256 of every required file before loading the offline code.
+Missing, mixed or modified sources make acceptance inconclusive. No board
+connection or capture module is needed.
 
 ```sh
-export OAK_AXES=/path/to/gh-82-oakd-imu-calibration/third_party/open_vins
-python3 -B "$OAK_AXES/oak_axes_test.py"
+export OAK_AXES=/path/to/homebot/infrastructure/tools/calibration/oakd
 python3 -B -m unittest -v
 python3 -B accept.py survey.json --axes "$OAK_AXES" > report.json
 ```
+
+To check the calibration code itself, run
+`python3 -B -m unittest infrastructure.tools.calibration.oakd.tests.test_axes`
+from the #97 checkout root or `python3 -B "$OAK_AXES/oak_axes_test.py"`
+for #82.
 
 Without `OAK_AXES` the paired fixture tests skip. Without the pinned
 sources or their dependencies the report cannot pass. The existing

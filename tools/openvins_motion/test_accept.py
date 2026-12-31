@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import accept
 
@@ -29,7 +30,7 @@ class Limits(unittest.TestCase):
                 accept.report(HERE, dict(units=units), None)
 
 
-@unittest.skipUnless(os.getenv("OAK_AXES"), "set OAK_AXES to pinned #82 sources")
+@unittest.skipUnless(os.getenv("OAK_AXES"), "set OAK_AXES to pinned #97 or #82 sources")
 class Paired(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -50,6 +51,28 @@ class Paired(unittest.TestCase):
         )
         self.cfg["trials"] = [self.fixture(i) for i in range(3)]
         self.trial = self.cfg["trials"][0]
+
+    def test_verified_imports(self):
+        pins = accept.OAKD if (self.path / "axes.py").exists() else accept.LEGACY
+        for name in pins:
+            (self.root / name).write_bytes((self.path / name).read_bytes())
+        for extra in ("numpy.py", "capture.py", "__init__.py"):
+            (self.root / extra).write_text("raise AssertionError('unexpected import')")
+        with patch.dict(sys.modules, {Path(name).stem: None for name in pins}):
+            loaded = accept.dependency(self.root)
+            self.assertTrue(callable(loaded.turns))
+            self.assertTrue(callable(loaded.records))
+        extra = "oak_axes.py" if pins is accept.OAKD else "axes.py"
+        (self.root / extra).write_text("")
+        with self.assertRaisesRegex(ValueError, "mixed"):
+            accept.dependency(self.root)
+        (self.root / extra).unlink()
+        for name in pins:
+            file = self.root / name
+            file.write_text("raise AssertionError('unexpected import')")
+            with self.assertRaisesRegex(ValueError, "unexpected calibration source"):
+                accept.dependency(self.root)
+            file.write_bytes((self.path / name).read_bytes())
 
     def fixture(self, i):
         # Optical forward along IMU +Y tilted 8 degrees down.
