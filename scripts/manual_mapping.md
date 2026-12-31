@@ -33,6 +33,25 @@ with `--with matplotlib` and append `--matplotlib` to the launcher command.
 Run `python3 -B scripts/test_manual_mapping.py` for hardware-free checks of the
 commands, replay messages and child shutdown.
 
+## Check the complete replay without a display
+
+From the combined checkout, run the following command with the packages
+already cached by uv. Omit `--offline` on a connected machine for initial setup.
+
+```sh
+uv run --offline --no-project --python 3.12 --with eclipse-zenoh==1.10.2 --with numpy --with rerun-sdk==0.47.0 --with datafusion==54.1.0 --with psutil python scripts/check_mapping_replay.py
+```
+
+The check launches `manual_mapping.py replay --trail --save-rrd` with a
+temporary recording path. It uses only synthetic data and loopback sockets.
+After about 25 seconds it reads the recording through a temporary local
+Rerun server. Both runs must show movement, a turn, a growing path and a
+growing 2D map. Pose, depth and grid must go stale. The second run must
+start near the origin with a small map and short path. The check fails if
+the launcher takes over 90 seconds or leaves children running. It deletes
+the recording on exit. Use the [viewer checks](../apps/pose_viewer/README.md)
+to test the renderer separately.
+
 ## Supervised live run
 
 1. Obtain explicit approval and exclusive use of the Firefly and OAK before
