@@ -59,7 +59,7 @@ The compressed JSON contains launch commands, process start and exit events, rea
 
 ## Firefly results, 31 December 2026
 
-**Neither transport delayed a persistent reader above 10 ms during a viewer join or departure. Zenoh did lose startup images.** Reader B missed ID 0 in 10 of the 12 Zenoh runs with a slow reader, including five runs without a viewer. The first viewer arrived five seconds later. This pattern does not establish the cause. ZeroMQ delivered every expected persistent image. Both transports delivered every subsequent image to A and B.
+**No persistent reader took over 10 ms to receive a frame during a viewer join or departure. Zenoh did lose startup images.** Reader B missed ID 0 in 10 of the 12 Zenoh runs with a slow reader, including five runs without a viewer. The first viewer arrived five seconds later. This pattern does not establish the cause. ZeroMQ delivered every expected persistent image. Both transports delivered every subsequent image to A and B.
 
 The [60 raw trials](results/) used commit `b05ab297e3705044ca72170d48c191bd7b9ede64` on the exclusively reserved `firefly` (Linux aarch64). Binary SHA-256 was `e5bb7c5b4df064fcdf4ffd876e4b146464b56dc57114380253708085ae88d7c9`. The host and board digests matched for the binary, collector and all records. The separate [nine-second smoke runs](smoke/) also showed B missing Zenoh ID 0. They do not count toward the totals.
 
@@ -95,6 +95,21 @@ The table gives ranges across individual A and B results in three rounds, with A
 - **Joining.** The largest persistent-reader latency across 1,052 Zenoh and 1,056 ZeroMQ deliveries overlapping joins was 3.909 ms and 5.432 ms respectively. The corresponding preceding maxima were 4.087 ms and 4.828 ms.
 - **Leaving.** Across 581 Zenoh and 790 ZeroMQ deliveries overlapping departures, maxima were 3.923 ms and 4.980 ms. Preceding maxima were 2.609 ms and 5.455 ms. Frame pacing and endpoint teardown duration change the number of eligible observations.
 - **Starting.** All 53 persistent Zenoh deliveries above 10 ms were at startup (52 on ID 1, one on ID 0, maximum 49.033 ms). A took the first image over TCP in all 30 runs. B took it over TCP in 14 of 24 and missed it in ten. All later persistent Zenoh deliveries used shared memory. ZeroMQ never exceeded 10 ms for receipt. Consumption after validation took longer, with maximum persistent frame ages of 55.116 ms for Zenoh and 15.339 ms for ZeroMQ.
+
+### Receipt and consumption during matched intervals
+
+To compare the same part of each run, shift every measured event and preceding interval by the difference in scheduled start times. In the one-reader and two-reader controls, maximum receipt latency during projected joins was 1.733 and 2.381 ms for Zenoh and 2.838 and 3.399 ms for ZeroMQ. During projected departures the corresponding maxima were 1.882 and 2.470 ms for Zenoh and 2.844 and 3.420 ms for ZeroMQ.
+
+**Consumption often took over 10 ms.** The table counts persistent frames whose age exceeded 10 ms at the pixel read, divided by all reads overlapping the interval. This includes copying, validating the payload and logging the receipt. A longer interval from send to consumption can overlap an event even when receipt alone did not. The last column compares only the combined case's intervals with those in the slow-only control. These descriptive counts do not establish cause.
+
+| Transport | Event | With viewers | Preceding | One reader | Two readers | Slow only |
+|---|---|---:|---:|---:|---:|---:|
+| Zenoh | Join | 155/1056 | 102/792 | 2/528 | 114/1056 | 70/528 |
+| Zenoh | Departure | 103/657 | 97/521 | 5/329 | 64/649 | 40/342 |
+| ZeroMQ | Join | 117/1056 | 86/790 | 75/526 | 92/1056 | 37/528 |
+| ZeroMQ | Departure | 78/790 | 57/528 | 61/391 | 66/784 | 41/394 |
+
+The JSON report lists receipt and consumption outliers separately in `spikes` and `age_spikes`, including signed event offsets. See `matched_controls` and `matched_ages` for each projected interval.
 
 ### What happened to the other readers
 

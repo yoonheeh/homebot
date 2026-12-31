@@ -3,7 +3,7 @@
 
 import unittest
 
-from report import phase_stats, retained, timing, viewer_events
+from report import project, phase_stats, retained, timing, viewer_events
 from run import schedule, SECOND
 
 
@@ -48,6 +48,10 @@ class AnalysisTest(unittest.TestCase):
             frame(9 * SECOND, 30_000_000),
         ]
         phases = phase_stats(rows, changes)
+        shifted = [
+            dict(sent=r["sent"] + SECOND, arrival=r["arrival"] + SECOND) for r in rows
+        ]
+        self.assertEqual(project(shifted, changes, SECOND), phases)
         self.assertEqual(phases["viewer5_before_join"]["over10ms"], 0)
         self.assertEqual(phases["viewer5_join"]["over10ms"], 1)
         self.assertEqual(phases["viewer5_leave"]["over10ms"], 1)

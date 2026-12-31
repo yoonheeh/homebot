@@ -95,6 +95,40 @@ def timing(rows):
     )
 
 
+def event_delays(received, changes):
+    windows = defaultdict(list)
+    spikes = []
+    for r in received:
+        s, a = r["sent"], r["arrival"]
+        matches = [
+            (who, kind, s - left, a - left)
+            for who, kind, left, right in changes
+            if s <= right and a >= left
+        ]
+        preceding = [
+            kind
+            for _, kind, left, right in changes
+            if 2 * left - right <= s and a < left
+        ]
+        labels = {m[1] for m in matches} | {"before_" + kind for kind in preceding}
+        for label in labels or {"other"}:
+            windows[label].append(r)
+        if a - s > 10_000_000:
+            nearest = min(changes, key=lambda c: abs(c[2] - s), default=None)
+            spikes.append(
+                dict(
+                    id=r["id"],
+                    delay_ns=a - s,
+                    labels=sorted(labels),
+                    matches=matches,
+                    nearest=[*nearest[:2], s - nearest[2], a - nearest[2]]
+                    if nearest
+                    else None,
+                )
+            )
+    return {k: timing(v) for k, v in windows.items()}, spikes
+
+
 def reader(run, name, rows, sent, changes, loans):
     received = events(rows, "receive")
     ids = [r["id"] for r in received]
@@ -153,38 +187,7 @@ def reader(run, name, rows, sent, changes, loans):
     result["startup"] = timing([r for r in received if r["id"] in startup])
     result["later"] = timing([r for r in received if r["id"] not in startup])
 
-    windows = defaultdict(list)
-    spikes = []
-    for r in received:
-        s, a = r["sent"], r["arrival"]
-        matches = [
-            (who, kind, s - left, a - left)
-            for who, kind, left, right in changes
-            if s <= right and a >= left
-        ]
-        preceding = [
-            kind
-            for _, kind, left, right in changes
-            if 2 * left - right <= s and a < left
-        ]
-        labels = {m[1] for m in matches} | {"before_" + kind for kind in preceding}
-        for label in labels or {"other"}:
-            windows[label].append(r)
-        if a - s > 10_000_000:
-            nearest = min(changes, key=lambda c: abs(c[2] - s), default=None)
-            spikes.append(
-                dict(
-                    id=r["id"],
-                    delay_ns=a - s,
-                    labels=sorted(labels),
-                    matches=matches,
-                    nearest=[*nearest[:2], s - nearest[2], a - nearest[2]]
-                    if nearest
-                    else None,
-                )
-            )
-    result["windows"] = {k: timing(v) for k, v in windows.items()}
-    result["spikes"] = spikes
+    result["windows"], result["spikes"] = event_delays(received, changes)
 
     # Reconstruct the one-frame application queue, including discarded samples.
     held = None
@@ -248,6 +251,11 @@ def reader(run, name, rows, sent, changes, loans):
         result["take_offset_ns"] = stats(
             [t - start - i * SECOND // 2 for i, t in enumerate(times, 1)]
         )
+    consumed = [
+        dict(id=r["id"], arrival=r["end"], sent=sent[r["id"]])
+        for r in events(rows, "take")
+    ]
+    result["age_windows"], result["age_spikes"] = event_delays(consumed, changes)
     result["flags"] = flags(result, name, run["hz"], run["seconds"])
     if name in ("a", "b"):
         result["event_stats"] = phase_stats(received, changes)
@@ -402,9 +410,19 @@ def compare(trials):
     return comparisons
 
 
+def project(rows, changes, offset):
+    # Replay the measured viewer intervals at the same elapsed time in a control.
+    shifted = [
+        (who, kind, left + offset, right + offset) for who, kind, left, right in changes
+    ]
+    return phase_stats(rows, shifted)
+
+
 def audit(directory):
     trials = {}
     starts = set()
+    controls = {}
+    control_takes = {}
     for case in schedule():
         key = "-".join(map(str, case))
         with gzip.open(directory / (key + ".json.gz")) as f:
@@ -423,6 +441,40 @@ def audit(directory):
         require(run["start"] not in starts, key + " duplicate")
         starts.add(run["start"])
         trials[case] = summarize(run)
+        repeat, image, condition, mode = case
+        if condition in ("one", "two", "slow"):
+            sent = {r["id"]: r["sent"] for r in events(run["logs"]["pub"], "send")}
+            control_takes[case] = {
+                n: [
+                    dict(sent=sent[r["id"]], arrival=r["end"])
+                    for r in events(rows, "take")
+                ]
+                for n, rows in run["logs"].items()
+                if n in ("a", "b")
+            }
+            controls[case] = (
+                run["start"],
+                {
+                    n: events(rows, "receive")
+                    for n, rows in run["logs"].items()
+                    if n in ("a", "b")
+                },
+            )
+        else:
+            matched = trials[case]["matched_controls"] = {}
+            ages = trials[case]["matched_ages"] = {}
+            for control in (
+                ("one", "two", "slow") if condition == "both" else ("one", "two")
+            ):
+                origin, readers = controls[repeat, image, control, mode]
+                ages[control] = {
+                    n: project(rows, trials[case]["events"], origin - run["start"])
+                    for n, rows in control_takes[repeat, image, control, mode].items()
+                }
+                matched[control] = {
+                    n: project(rows, trials[case]["events"], origin - run["start"])
+                    for n, rows in readers.items()
+                }
     return dict(
         trials=list(trials.values()), delta_ns=compare(trials), ranges=ranges(trials)
     )
