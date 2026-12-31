@@ -63,13 +63,15 @@ The results apply to this host and configuration. Firefly execution is untested.
 
 ## Compare a private capture
 
-Use the binary stream from #82's oak_calibration.py record or its calibrated
-equivalent. Two ASCII rows give fx fy cx cy and row-major IMU-to-camera
+Use the binary stream from #82 or its calibrated equivalent.
+In `infrastructure/tools/calibration/oakd`, the recording command is
+`python calibration.py record FILE SECONDS`.
+Two ASCII rows give fx fy cx cy and row-major IMU-to-camera
 3×4 transforms in metres. I records give device seconds, gyro rad/s and
 acceleration m/s². Each F line gives left mid-exposure seconds followed
 by two 640×400 grayscale byte planes, left first, already undistorted by
-oak_live.py. The right exposure shares this time after the 1 ms pairing
-check. The stream ends with E and a newline. Preserve the exact bytes,
+`capture.py` in that directory. The right exposure shares this time after
+the 1 ms pairing check. The stream ends with E and a newline. Preserve the exact bytes,
 calibration provenance and SHA256 for each trial. Do not publish recordings.
 
 ```sh
