@@ -112,8 +112,17 @@ expect at most about three 640 × 400 images per second (about 3 MB/s).
 OpenCV rectifies both views using the measured stereo transform and rotates
 the IMU transform into the rectified left view. StereoSGBM searches 96
 disparities. The right projection supplies focal length times baseline in
-pixel metres. Dividing by positive disparity gives Z. Textureless surfaces
-and occlusions can still produce wrong matches.
+pixel metres. Dividing by disparity gives Z.
+
+The matcher drops small disparity clusters and ambiguous matches. It rejects
+disparities below 2 pixels because small errors there produce large range
+changes. This limits reported Z to half the focal length times baseline.
+After aligning the right image to the left, each 7 × 7 patch needs a standard
+deviation of at least three gray levels in both views and a normalized
+correlation above 0.65. Reject disparities more than one pixel from the
+5 × 5 median, counting rejected neighbors as zero. Rejected pixels stay NaN.
+Expect gaps on blank surfaces, thin objects and occlusions. Repeated patterns
+can still give plausible but incorrect matches.
 
 ### Hardware-free checks
 

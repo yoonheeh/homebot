@@ -67,12 +67,16 @@ class Stereo:
             cv2.initUndistortRectifyMap(k, d, rotation, projection, size, cv2.CV_32FC1)
             for k, d, rotation, projection in [(k1, d1, a, p), (k2, d2, b, q)]
         ]
+        self.rows, self.cols = np.indices((size[1], size[0]), dtype=np.float32)
         self.matcher = cv2.StereoSGBM_create(
             numDisparities=96,
             blockSize=5,
             P1=200,
             P2=800,
-            uniquenessRatio=10,
+            uniquenessRatio=15,
+            speckleWindowSize=80,
+            speckleRange=1,
+            mode=cv2.STEREO_SGBM_MODE_SGBM_3WAY,
             disp12MaxDiff=1,
         )
 
@@ -84,11 +88,38 @@ class Stereo:
             for image, maps in zip((left, right), self.maps)
         ]
         disparity = self.matcher.compute(*images).astype(np.float32) / 16
+        # Compare local texture after warping the right view into the left.
+        # A smoothed disparity alone can span an occlusion or blank wall.
+        aligned = cv2.remap(
+            images[1],
+            self.cols - disparity,
+            self.rows,
+            cv2.INTER_LINEAR,
+        )
+        a, b = images[0].astype(np.float32), aligned.astype(np.float32)
+
+        def mean(image):
+            return cv2.blur(image, (7, 7))
+
+        ma, mb = mean(a), mean(b)
+        va, vb = mean(a * a) - ma * ma, mean(b * b) - mb * mb
+        covariance = mean(a * b) - ma * mb
+        # Require at least three gray levels of local standard deviation
+        # and normalized correlation above 0.65 despite exposure differences.
+        confident = (
+            (disparity >= 2)
+            & (va >= 9)
+            & (vb >= 9)
+            & (covariance > 0.65 * np.sqrt(np.maximum(va * vb, 0)))
+        )
+        # Reject narrow outliers without filling holes or smoothing the depth.
+        median = cv2.medianBlur(np.where(confident, disparity, 0), 5)
+        valid = confident & (np.abs(disparity - median) <= 1)
         return np.divide(
             self.scale,
             disparity,
             out=np.full_like(disparity, np.nan),
-            where=disparity > 0,
+            where=valid,
         )
 
 

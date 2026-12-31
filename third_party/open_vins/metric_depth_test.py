@@ -32,6 +32,51 @@ LR = np.column_stack((np.eye(3), [-0.08, 0.0, 0.0]))
 
 
 class DepthTest(unittest.TestCase):
+    def test_unrelated_and_unresolved(self):
+        stereo = depth.Stereo([(K, D, T)] * 2, LR)
+        rng = np.random.default_rng(14)
+        left, right = rng.integers(256, size=(2, 400, 640), dtype=np.uint8)
+        for other in (right, np.roll(left, -1, axis=1)):
+            z = stereo.compute(left, other)
+            self.assertLess(np.isfinite(z).mean(), 0.001)
+
+    def test_missing_texture_and_occlusion(self):
+        stereo = depth.Stereo([(K, D, T)] * 2, LR)
+        left = np.random.default_rng(42).integers(256, size=(400, 640), dtype=np.uint8)
+        right = np.roll(left, -16, axis=1)
+        right[90:310, 180:440] = 128
+        for both in (False, True):
+            if both:
+                left[90:310, 196:456] = 128
+            z = stereo.compute(left, right)
+            self.assertTrue(np.isnan(z[120:280, 250:400]).all())
+            self.assertGreater((np.abs(z[:, 480:600] - 2) < 0.1).mean(), 0.95)
+
+    def test_thin_streak_on_repeating_texture(self):
+        stereo = depth.Stereo([(K, D, T)] * 2, LR)
+        # Both offsets match the stripes, but only the plane has local support.
+        tile = np.random.default_rng(9).integers(256, size=(400, 12), dtype=np.uint8)
+        left = np.tile(tile, (1, 54))[:, :640]
+        disparity = np.full(left.shape, 16 * 16, dtype=np.int16)
+        disparity[200, 100:500] = 4 * 16
+        stereo.matcher = Mock()
+        stereo.matcher.compute.return_value = disparity
+        z = stereo.compute(left, np.roll(left, -16, axis=1))
+        self.assertTrue(np.isnan(z[200, 100:500]).all())
+        np.testing.assert_allclose(z[199, 100:500], 2)
+
+    def test_noisy_textured_plane(self):
+        stereo = depth.Stereo([(K, D, T)] * 2, LR)
+        rng = np.random.default_rng(30)
+        left = rng.integers(256, size=(400, 640), dtype=np.uint8)
+        left = cv2.GaussianBlur(left, (7, 7), 1.5)
+        for shift in (4, 16):
+            right = np.roll(left, -shift, axis=1) * 1.1 + rng.normal(0, 4, left.shape)
+            z = stereo.compute(left, np.clip(right, 0, 255).astype(np.uint8))
+            self.assertGreater(
+                (np.abs(z[:, 110:620] * shift / 32 - 1) < 0.1).mean(), 0.9
+            )
+
     def test_ranges(self):
         stereo = depth.Stereo([(K, D, T)] * 2, LR)
         left = np.random.default_rng(1).integers(256, size=(400, 640), dtype=np.uint8)
