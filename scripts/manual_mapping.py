@@ -79,7 +79,7 @@ def main(argv=None):
         "--calibration",
         type=Path,
         metavar="PATH",
-        help="Calibration file for Firefly capture",
+        help="Firefly capture profile or desktop CAM_B heading profile",
     )
     viewer = parser.add_mutually_exclusive_group()
     viewer.add_argument(
@@ -92,8 +92,13 @@ def main(argv=None):
         "--trail", action="store_true", help="Show pose history in Rerun"
     )
     args = parser.parse_args(argv)
-    if args.calibration is not None and args.mode != "firefly":
-        parser.error("--calibration is only for firefly")
+    calibration = []
+    if args.calibration is not None:
+        if args.mode == "replay":
+            parser.error("--calibration cannot be used with replay")
+        if args.mode == "desktop" and not args.calibration.is_file():
+            parser.error(f"Missing desktop calibration file: {args.calibration}")
+        calibration = ["--calibration", str(args.calibration.absolute())]
     if args.trail and args.matplotlib:
         parser.error("--trail is for Rerun. Matplotlib already shows pose history.")
     if args.mode == "firefly" and (args.matplotlib or args.save_rrd or args.trail):
@@ -108,9 +113,6 @@ def main(argv=None):
     if args.mode == "firefly":
         if args.seconds is not None and args.seconds <= 0:
             parser.error("--seconds must be positive")
-        calibration = []
-        if args.calibration is not None:
-            calibration = ["--calibration", str(args.calibration.absolute())]
         os.chdir(ROOT / "third_party/open_vins")
         output = Path(tempfile.mkdtemp(prefix="mapping-")) / "poses.csv"
         print(f"Writing {output}", flush=True)
@@ -133,7 +135,13 @@ def main(argv=None):
     floor = 0.0 if args.mode == "replay" else args.floor_m
     commands = [
         [sys.executable, "-m", "mapping.live", "--floor-m", str(floor)],
-        [sys.executable, "apps/pose_viewer/viewer.py", "--zenoh", "--map"],
+        [
+            sys.executable,
+            "apps/pose_viewer/viewer.py",
+            "--zenoh",
+            "--map",
+            *calibration,
+        ],
     ]
     if not args.matplotlib:
         commands[1].extend(["--rerun", "--depth"])

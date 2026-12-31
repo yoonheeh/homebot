@@ -48,6 +48,13 @@ commands, replay messages and child shutdown.
    uv run --no-project --with eclipse-zenoh==1.10.2 --with numpy --with rerun-sdk==0.47.0 python scripts/manual_mapping.py desktop --floor-m -0.4
    ```
 
+   By default the arrow shows IMU +X. To show the direction the left camera
+   faces (CAM_B optical +Z), append `--calibration ./rotation.json` to the
+   desktop command. Supply a local copy of the same OAK profile used on
+   Firefly. The viewer needs both `T_cam_imu` matrices. A bias-only profile
+   works for capture but cannot supply this heading. The position stays at
+   the IMU origin. Use this arrow as robot forward only if CAM_B faces forward.
+
 3. On Firefly start one camera owner. The command prints the unique temporary
    CSV path. Keep the camera still facing a textured scene until poses arrive.
 
@@ -56,12 +63,13 @@ commands, replay messages and child shutdown.
    ```
 
    To use a calibration file for the connected OAK, append
-   `--calibration "calibration files/device.json"` to the Firefly command.
+   `--calibration ./rotation.json` to the Firefly command.
    Replace the example with the actual file on the board. Relative paths
    start in the directory where you run the launcher. This option requires
    an `oak_live.py` that accepts `--calibration`. Omit it to keep the
-   capture program’s default calibration. Desktop and replay reject this
-   option. Synthetic poses never use the file.
+   capture program’s default calibration. Firefly applies the profile to
+   sensor measurements. The desktop option only changes the displayed
+   heading. Each machine reads its own file. Replay rejects this option.
 
 4. Only with separate motion approval, use an independent terminal for
    `bazel-bin/apps/manual_control/control --mode real` on the board after
@@ -75,5 +83,4 @@ commands, replay messages and child shutdown.
 
 Physical checks still required include camera timing and calibration, network
 loss and latency, agreement with measured motion and obstacles, and independent
-manual stop. Initialization alone cannot confirm tracking. The heading belongs
-to the IMU until the chassis mount is measured. Each run has a new local frame.
+manual stop. Initialization alone cannot confirm tracking. Each run has a new local frame.

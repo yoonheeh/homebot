@@ -43,8 +43,57 @@ class CalibrationTest(unittest.TestCase):
                 else:
                     self.assertNotIn("--calibration", command)
 
-    def test_rejects_non_capture_modes(self):
-        for mode in ([], ["replay"], ["desktop", "--floor-m", "0"]):
+    def test_desktop_forwards_only_to_viewer(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(manual_mapping, "supervise") as run,
+        ):
+            original = Path.cwd()
+            try:
+                os.chdir(tmp)
+                path = Path("camera profile.json")
+                path.write_text("{}")
+                for flags in ([], ["--matplotlib"]):
+                    manual_mapping.main(
+                        [
+                            "desktop",
+                            "--floor-m",
+                            "0",
+                            "--calibration",
+                            str(path),
+                            *flags,
+                        ]
+                    )
+                    mapper, viewer = run.call_args.args[0]
+                    self.assertNotIn("--calibration", mapper)
+                    self.assertEqual(
+                        viewer[viewer.index("--calibration") + 1], str(path.absolute())
+                    )
+            finally:
+                os.chdir(original)
+
+    def test_missing_desktop_file(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(manual_mapping, "supervise") as run,
+            patch("sys.stderr", new_callable=io.StringIO) as error,
+        ):
+            with self.assertRaises(SystemExit) as raised:
+                manual_mapping.main(
+                    [
+                        "desktop",
+                        "--floor-m",
+                        "0",
+                        "--calibration",
+                        str(Path(tmp) / "missing.json"),
+                    ]
+                )
+            self.assertEqual(raised.exception.code, 2)
+            self.assertIn("desktop calibration file", error.getvalue())
+            run.assert_not_called()
+
+    def test_rejects_replay(self):
+        for mode in ([], ["replay"]):
             with (
                 self.subTest(mode=mode),
                 patch("sys.stderr", new_callable=io.StringIO) as error,
@@ -53,7 +102,9 @@ class CalibrationTest(unittest.TestCase):
                 with self.assertRaises(SystemExit) as raised:
                     manual_mapping.main([*mode, "--calibration", "device.json"])
                 self.assertEqual(raised.exception.code, 2)
-                self.assertIn("--calibration is only for firefly", error.getvalue())
+                self.assertIn(
+                    "--calibration cannot be used with replay", error.getvalue()
+                )
                 run.assert_not_called()
 
 
