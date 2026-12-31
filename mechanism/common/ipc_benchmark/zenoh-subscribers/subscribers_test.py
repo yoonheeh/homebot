@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-import sys
+import signal
 import socket
+import sys
 import time
 from pathlib import Path
 
@@ -69,6 +70,10 @@ def check(t, fault):
     assert not t.directory.exists()
 
 
+if not __debug__:
+    raise RuntimeError("subscriber tests require Python assertions")
+
+
 for mode in ("zeromq", "zenoh"):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -92,4 +97,6 @@ for mode in ("zeromq", "zenoh"):
             print(mode, "healthy fanout, latest frame, cleanup and reuse passed")
         finally:
             assert not trial.directory.exists()
-            assert all(p.returncode is not None for p in trial.children.values())
+            for name, child in trial.children.items():
+                expected = -signal.SIGKILL if fault == "stall" and name == "b" else 0
+                assert child.returncode == expected, (name, child.returncode, expected)
