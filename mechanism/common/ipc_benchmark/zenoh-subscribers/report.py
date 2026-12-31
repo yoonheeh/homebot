@@ -75,7 +75,12 @@ def viewer_events(run):
         changes.extend(
             [
                 (name, "join", times["launch"], arrivals[0]["arrival"] + tail),
-                (name, "leave", times["disconnect"], times["reaped"] + tail),
+                (
+                    name,
+                    "leave",
+                    times["disconnect"],
+                    events(rows, "exit")[0]["time"] + tail,
+                ),
             ]
         )
     return sorted(changes, key=lambda x: x[2])
@@ -128,7 +133,10 @@ def reader(run, name, rows, sent, changes, loans):
         **cpu(rows),
         **timing(received),
         paths=paths,
-        bytes_per_second=len(ids) * run["size"] * SECOND / (end - start),
+        bytes_per_second=sum(start <= a < end for a in arrivals)
+        * run["size"]
+        * SECOND
+        / (end - start),
         missing=sorted(expected - set(ids)),
         outside=sorted(set(ids) - expected),
         reordered=[b for a, b in zip(ids, ids[1:]) if b < a],
@@ -204,6 +212,10 @@ def reader(run, name, rows, sent, changes, loans):
             if held["path"] == "shm":
                 loans.extend([(left, 1, row["id"]), (right, -1, row["id"])])
             if kind == "take":
+                require(
+                    row["pixel"] == ((16 * 31) ^ row["id"] ^ (row["id"] >> 8)) % 256,
+                    "consumed pixel",
+                )
                 times.append(right)
                 ages.append(right - held["sent"])
             else:
@@ -213,7 +225,10 @@ def reader(run, name, rows, sent, changes, loans):
     result.update(
         frame_age_ns=stats(ages),
         take_interval_ns=stats(intervals(times)),
-        consumption_hz=len(times) * SECOND / (end - start),
+        consumption_hz=(len(times) - 1) * SECOND / (times[-1] - times[0])
+        if len(times) > 1
+        else None,
+        outside_take_count=sum(not start <= t < end for t in times),
         dropped_ids=drops,
         peak_depth=1,
         final_depth=0,

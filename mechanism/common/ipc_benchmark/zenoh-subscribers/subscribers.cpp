@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -57,17 +58,19 @@ struct Reader {
   bool slow;
   std::mutex mutex;
   std::atomic<bool> skip{false};
-  std::shared_ptr<void> held;
+  std::function<uint8_t()> held;
   uint64_t latest = 0;
   Reader(size_t bytes, bool delayed) : size(bytes), slow(delayed) {}
   void release(const char* action) {
     if (!held) return;
-    const auto end = nanos();
-    held.reset();
-    log_event({{"event", action}, {"id", latest}, {"end", end}, {"depth", 0}});
+    Json record = {{"event", action}, {"id", latest}, {"depth", 0}};
+    if (!std::strcmp(action, "take")) record["pixel"] = held();
+    record["end"] = nanos();
+    held = nullptr;
+    log_event(record);
   }
   void receive(const void* data, size_t len, uint64_t arrival, const char* path,
-               std::shared_ptr<void> owner) {
+               std::function<uint8_t()> owner) {
     if (len == 1) {
       log_event({{"event", "probe"}});
       return;
@@ -105,7 +108,15 @@ struct Reader {
     if (z_bytes_reader_read(&reader, copy.data(), copy.size()) != copy.size())
       std::terminate();
     self.receive(copy.data(), copy.size(), arrival, shared ? "shm" : "tcp",
-                 std::make_shared<Loan>(sample));
+                 [loan = std::make_shared<Loan>(sample)] {
+                   auto input = z_bytes_get_reader(
+                       z_sample_payload(z_loan(loan->sample)));
+                   uint8_t prefix[sizeof(Header) + 1];
+                   if (z_bytes_reader_read(&input, prefix, sizeof prefix) !=
+                       sizeof prefix)
+                     std::terminate();
+                   return prefix[sizeof(Header)];
+                 });
   }
 };
 
@@ -234,7 +245,10 @@ struct ZeroMQ {
           auto message = std::make_shared<zmq::message_t>();
           if (socket.recv(*message))
             reader->receive(message->data(), message->size(), nanos(), "ipc",
-                            message);
+                            [message] {
+                              return static_cast<const uint8_t*>(
+                                  message->data())[sizeof(Header)];
+                            });
         }
       });
   }

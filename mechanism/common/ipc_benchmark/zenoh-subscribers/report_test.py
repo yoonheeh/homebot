@@ -25,7 +25,12 @@ class AnalysisTest(unittest.TestCase):
     def test_boundary_crossings(self):
         trial = {
             "hz": 10,
-            "logs": {"viewer5": [{"event": "receive", "arrival": 5 * SECOND + 100}]},
+            "logs": {
+                "viewer5": [
+                    {"event": "receive", "arrival": 5 * SECOND + 100},
+                    {"event": "exit", "time": 8 * SECOND},
+                ]
+            },
             "events": [
                 dict(name="viewer5", event=k, time=t * SECOND)
                 for k, t in (("launch", 5), ("disconnect", 7), ("reaped", 8))

@@ -14,6 +14,10 @@ def check(t, fault):
 
         for i in range(12):
             if i == 1:
+                wait_for(
+                    lambda: all(t.rows(n, "receive") for n in ("a", "b", "slow")),
+                    "initial delivery",
+                )
                 t.join("viewer")
                 time.sleep(0.15)
             t.publish(i, corrupt=fault == "corrupt" and i == 3)
@@ -55,6 +59,7 @@ def check(t, fault):
         t.command("slow", "take")
         wait_for(lambda: t.rows("slow", "take"), "resume")
         assert t.rows("slow", "take")[0]["id"] == 11
+        assert t.rows("slow", "take")[0]["pixel"] == ((16 * 31) ^ 11) % 256
         assert len(t.rows("slow", "drop")) == 11
         assert [r["id"] for r in t.rows("viewer", "receive") if r["valid"]] == list(
             range(1, 5)

@@ -106,8 +106,8 @@ class Trial:
 
     def leave(self, name):
         p = self.children[name]
-        self.events.append(dict(name=name, event="disconnect", time=now()))
         self.remember_segments(p)
+        self.events.append(dict(name=name, event="disconnect", time=now()))
         p.stdin.close()
         try:
             status = p.wait(timeout=3)
