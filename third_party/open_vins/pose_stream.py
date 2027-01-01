@@ -46,11 +46,11 @@ def pose(row, stream_id, seq, source):
     }
 
 
-def publish(publisher, file, source):
+def publish(publisher, file, source, stream_id=None):
     rows = csv.reader(file)
     if source == "replay" and next(rows, None) != HEADER:
         raise ValueError("Expected live pose CSV header")
-    stream_id = uuid.uuid4().hex
+    stream_id = stream_id or uuid.uuid4().hex
     previous = None
     for seq, row in enumerate(rows):
         message = pose(row, stream_id, seq, source)
@@ -66,7 +66,7 @@ def publish(publisher, file, source):
         raise ValueError("No poses")
 
 
-def live(publisher, output):
+def live(publisher, output, stream_id=None):
     # Inherit oak_live.py's sensor stdin. OpenVINS logs also use stdout.
     reader, writer = os.pipe()
     with os.fdopen(reader) as file:
@@ -78,7 +78,7 @@ def live(publisher, output):
             os.close(writer)
         with process:
             try:
-                publish(publisher, file, "live")
+                publish(publisher, file, "live", stream_id)
             except BaseException:
                 if process.poll() is None:
                     process.terminate()
@@ -174,16 +174,30 @@ def subscribe(session, timeout):
                 print(event, json.dumps(message), flush=True)
 
 
+def config(connect):
+    import zenoh
+
+    settings = zenoh.Config()
+    if connect:
+        settings.insert_json5("mode", json.dumps("client"))
+        settings.insert_json5("connect/endpoints", json.dumps([connect]))
+        settings.insert_json5("scouting/multicast/enabled", "false")
+    return settings
+
+
 def main():
     import zenoh
 
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("live").add_argument("output")
+    live_args = commands.add_parser("live")
+    live_args.add_argument("output")
+    live_args.add_argument("--stream-id", type=lambda value: uuid.UUID(value).hex)
+    live_args.add_argument("--connect")
     commands.add_parser("replay").add_argument("csv")
     commands.add_parser("subscribe").add_argument("--timeout", type=float, default=1.0)
     args = parser.parse_args()
-    with zenoh.open(zenoh.Config()) as session:
+    with zenoh.open(config(getattr(args, "connect", None))) as session:
         if args.command == "subscribe":
             if not math.isfinite(args.timeout) or args.timeout <= 0:
                 parser.error("Use a positive timeout in seconds")
@@ -191,7 +205,7 @@ def main():
         else:
             with session.declare_publisher(KEY) as publisher:
                 if args.command == "live":
-                    live(publisher, args.output)
+                    live(publisher, args.output, args.stream_id)
                 else:
                     with open(args.csv, newline="") as file:
                         publish(publisher, file, "replay")

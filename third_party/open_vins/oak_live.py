@@ -3,6 +3,7 @@
 import argparse
 import subprocess
 import sys
+import uuid
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -15,7 +16,11 @@ if __name__ == "__main__":
     )
     parser.add_argument("--stop-file", type=Path, help="Finish when this file appears")
     parser.add_argument("--zenoh", action="store_true", help="Publish live poses")
+    parser.add_argument("--metric-depth", action="store_true")
+    parser.add_argument("--connect")
     args = parser.parse_args()
+    if (args.metric_depth or args.connect) and not args.zenoh:
+        parser.error("--metric-depth and --connect require --zenoh")
     if Path(__file__).with_name("capture.py").is_file():
         # Standalone deployment copies capture.py alongside this script.
         from capture import capture, dai
@@ -38,10 +43,21 @@ if __name__ == "__main__":
             "live",
             args.output,
         ]
+        if args.connect:
+            command.extend(["--connect", args.connect])
+        if args.metric_depth:
+            import metric_depth
+
+            stream_id = uuid.uuid4().hex
+            command.extend(["--stream-id", stream_id])
     with (
         args.motion.open("x") if args.motion else nullcontext() as motion,
         subprocess.Popen(command, stdin=subprocess.PIPE) as process,
         dai.Pipeline() as pipeline,
     ):
-        capture(pipeline, process.stdin, args.seconds, motion, args.stop_file)
+        inputs = (pipeline, process.stdin, args.seconds, motion, args.stop_file)
+        if args.metric_depth:
+            metric_depth.capture_with_depth(capture, stream_id, args.connect, *inputs)
+        else:
+            capture(*inputs)
     raise SystemExit(process.returncode)
