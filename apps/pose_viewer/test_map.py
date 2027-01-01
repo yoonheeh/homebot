@@ -1,5 +1,6 @@
 import json
 import unittest
+from unittest.mock import Mock
 
 from viewer import Subscriber, Trail
 
@@ -90,6 +91,26 @@ class MapTest(unittest.TestCase):
         s.receive_grid(3, grid(1, "c", generation=3))
         self.assertEqual(s.grid.generation, 3)
         self.assertEqual(s.trail.restarts, 1)
+
+    def test_confirm_only_on_first_pose_and_transitions(self):
+        confirm = Mock(side_effect=[False, True, False, True])
+        sub = Subscriber(Trail(), mapping=True, confirm_run=confirm)
+        sub.receive_grid(0, grid(1, generation=1))
+        sub.receive(0, message(1, generation=1))
+        self.assertIsNone(sub.stream)
+        self.assertIsNone(sub.grid)
+        sub.receive_grid(1, grid(1, "b", generation=2))
+        sub.receive(1, message(1, "b", generation=2))
+        sub.receive(2, message(2, "b", generation=2))
+        sub.receive(3, message(3, generation=1))
+        self.assertEqual(sub.grid.generation, 2)
+        self.assertEqual(confirm.call_count, 2)
+        sub.receive(4, message(1, "c", generation=3))
+        self.assertEqual(sub.grid.generation, 2)
+        sub.receive(5, message(2, "c", generation=3))
+        self.assertEqual(sub.stream, "c" * 32)
+        self.assertIsNone(sub.grid)
+        self.assertEqual(confirm.call_count, 4)
 
     def test_capacity_and_sequence(self):
         s = self.sub

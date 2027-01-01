@@ -57,7 +57,7 @@ stops publishing. Only restore it from a known current backup.
 Require the same generation for the same UUID. Switch to a different UUID
 only with a higher generation. This prevents delayed packets from replacing
 a newer stream, even if the receiver missed the previous run entirely.
-A new receiver has no ordering information until it sees its first run.
+Without publisher confirmation a new receiver has no ordering information until it sees its first run.
 Older senders without generations retain UUID-only behavior until the
 receiver accepts a numbered run. Use an isolated endpoint for a replay
 on another machine. Its counter is independent of the robot's.
@@ -69,6 +69,29 @@ and viewer together. The status publisher uses `live --pose-status-fd`.
 Existing users of `--pose-fd` and the nine-column CSV keep their formats.
 The new publisher adds one final 0 or 1 to the pipe after the six variance
 fields. The CSV stays unchanged.
+
+## Confirm the first live run
+
+Use `--confirm-run` with the Zenoh viewer to reject a delayed run even
+when its pose is the first packet after a receiver restart. Keep the same
+check enabled on the mapper when using live mapping. A live `pose_stream.py`
+answers queries on `homebot/openvins/current/v1` with its JSON `stream_id`
+and `generation`. No additional process or port is needed.
+
+Before accepting an initial or newer run, the viewer requires exactly one
+matching reply. Missing, malformed, ambiguous or late replies leave the
+current view unchanged. The consumer thread issues a 200 ms query at most
+four times per second and rejects results arriving after 250 ms. Once a
+run is accepted it does not query on every frame. This check establishes
+the run at transition time only. It does not detect a subsequent publisher
+outage or authenticate the sender. Use a trusted Zenoh network.
+
+For CSV replay, legacy senders and offline fixtures omit `--confirm-run`.
+To test the check with a temporary local router, run from the repository root.
+
+```sh
+uv run --no-project --python 3.12 --with eclipse-zenoh==1.10.2 python -m unittest infrastructure.zenoh.test_openvins_run
+```
 
 ## Locate the chassis
 

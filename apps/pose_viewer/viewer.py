@@ -307,8 +307,9 @@ def _grid(now, payload):
 
 
 class Subscriber:
-    def __init__(self, trail, mount=None, mapping=False):
+    def __init__(self, trail, mount=None, mapping=False, confirm_run=None):
         self.mapping = mapping
+        self.confirm_run = confirm_run
         self.trail = trail
         self.stream = None
         self.generation = None
@@ -384,6 +385,12 @@ class Subscriber:
         if not self.accepts_run(stream, m.get("generation")):
             return
         restart = stream != self.stream
+        if (
+            restart
+            and self.confirm_run is not None
+            and not self.confirm_run(stream, m.get("generation"))
+        ):
+            return
         if not restart and (seq <= self.seq or p.t <= self.trail.current.t):
             return
         if restart and self.stream is not None:
@@ -403,12 +410,14 @@ class Subscriber:
 
 def _subscribe(stack, session, sub, mapping, native=None):
     lock = Lock()
-    poses = deque(maxlen=512 if mapping else None)
+    poses = deque(maxlen=512 if mapping or sub.confirm_run is not None else None)
     grids = deque(maxlen=3)
 
     def listen(key, queue, limit):
         def capture(sample):
-            if not mapping or len(sample.payload) <= limit:
+            if (not mapping and sub.confirm_run is None) or len(
+                sample.payload
+            ) <= limit:
                 with lock:
                     queue.append((monotonic(), bytes(sample.payload)))
 
@@ -449,6 +458,11 @@ def main():
     source.add_argument("--zenoh", action="store_true")
     parser.add_argument("--connect", help="Zenoh endpoint, e.g. tcp/localhost:7447")
     parser.add_argument(
+        "--confirm-run",
+        action="store_true",
+        help="confirm each live run with its publisher",
+    )
+    parser.add_argument(
         "--map",
         action="store_true",
         help="show matching occupancy snapshots with --zenoh",
@@ -481,6 +495,8 @@ def main():
         "--trail", action="store_true", help="include pose history in Rerun"
     )
     args = parser.parse_args()
+    if args.confirm_run and not args.zenoh:
+        parser.error("--confirm-run requires --zenoh")
     if args.trail and not args.rerun:
         parser.error("--trail requires --rerun")
     if args.rerun and not args.map:
@@ -530,7 +546,16 @@ def main():
                     config.insert_json5("mode", '"client"')
                     config.insert_json5("scouting/multicast/enabled", "false")
             session = stack.enter_context(zenoh.open(config))
-            sub = Subscriber(trail, args.mount, args.map)
+            confirm = None
+            if args.confirm_run:
+                import sys
+                from pathlib import Path
+
+                sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+                from infrastructure.zenoh.openvins_run import CurrentRun
+
+                confirm = CurrentRun(session)
+            sub = Subscriber(trail, args.mount, args.map, confirm)
             native = None
             if args.rerun:
                 from native_view import NativeView

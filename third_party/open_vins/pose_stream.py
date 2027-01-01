@@ -14,6 +14,7 @@ import uuid
 from pathlib import Path
 
 KEY = "homebot/openvins/pose/v1"
+CURRENT_KEY = "homebot/openvins/current/v1"
 HEADER = "device_s,x_m,y_m,z_m,qx,qy,qz,qw,initialized".split(",")
 
 
@@ -240,6 +241,14 @@ def config(connect):
     return settings
 
 
+def active_run(session, stream_id, generation):
+    """Answer live run checks only while this publisher is active."""
+    response = json.dumps({"stream_id": stream_id, "generation": generation})
+    return session.declare_queryable(
+        CURRENT_KEY, lambda q: q.reply(CURRENT_KEY, response)
+    )
+
+
 def main():
     import zenoh
 
@@ -264,9 +273,10 @@ def main():
                     gen = args.generation
                     if gen is not None and not 1 <= gen < 2**63:
                         parser.error("Invalid publisher generation")
-                    live(
-                        publisher, args.output, args.stream_id, gen or next_generation()
-                    )
+                    stream_id = args.stream_id or uuid.uuid4().hex
+                    gen = gen or next_generation()
+                    with active_run(session, stream_id, gen):
+                        live(publisher, args.output, stream_id, gen)
                 else:
                     with open(args.csv, newline="") as file:
                         publish(publisher, file, "replay", generation=next_generation())
