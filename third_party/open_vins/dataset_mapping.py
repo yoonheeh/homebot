@@ -17,6 +17,33 @@ import pose_stream
 from infrastructure.tools.calibration.oakd import dataset
 
 
+def read_poses(source, run_id):
+    rows = csv.reader(source)
+    if next(rows, None) != pose_stream.HEADER:
+        raise ValueError("Unexpected OpenVINS header")
+    poses = {}
+    previous = -math.inf
+    for i, row in enumerate(rows):
+        pose = pose_stream.pose(row, run_id, i, "replay")
+        t = pose["device_s"]
+        if not math.isfinite(t) or t <= previous:
+            raise ValueError("Expected strictly increasing finite pose timestamps")
+        poses[t] = pose
+        previous = t
+    return poses
+
+
+def pose_timing(poses, first_pair):
+    """Measure both startup delays from the same left exposure."""
+    first = next(iter(poses), None)
+    ready = next((t - first_pair for t, p in poses.items() if p["initialized"]), None)
+    return {
+        "first_pose_s": first - first_pair if first is not None else None,
+        "first_visual_ready_s": ready,
+        "init_s": ready,
+    }
+
+
 def grid_gaps(first, last, updates):
     """Return time before the first grid and later time past viewer.TIMEOUT."""
     if not updates:
@@ -39,13 +66,7 @@ def run(args):
         result = subprocess.run([args.live, path], stdin=stream, check=False)
     estimator_s = time.monotonic() - estimator_start
     with path.open() as source:
-        rows = csv.reader(source)
-        if next(rows) != pose_stream.HEADER:
-            raise ValueError("Unexpected OpenVINS header")
-        poses = {
-            float(row[0]): pose_stream.pose(row, info["run"], i, "replay")
-            for i, row in enumerate(rows)
-        }
+        poses = read_poses(source, info["run"])
     initialized = {t: p for t, p in poses.items() if p["initialized"]}
     if args.rrd:
         import rerun as rr
@@ -107,7 +128,7 @@ def run(args):
         "depths": depths,
         "grids": len(updates),
         "initialized": len(initialized),
-        "init_s": min(initialized) - first if initialized else None,
+        **pose_timing(poses, first),
         "grid_startup_missing_s": startup,
         "grid_stale_after_startup_s": stale,
         "duration_s": last - first,

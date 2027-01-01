@@ -378,24 +378,17 @@ common timestamps for paired comparisons. Do not correct the export again.
 
 ## Compare two grid resolutions on identical inputs
 
-Use the recorder and comparison branches together. From the repository root
-in Bash, extract the mapper from #106 and the optional Rerun reader from #103
-into a temporary directory. These commands leave your checkout unchanged.
-They use the grid freshness threshold of 0.5 seconds from the viewer at
-`1cca794`. The viewer itself is unnecessary.
+Run from the repository root in Bash with `mapping/live.py` (#106) and
+`scripts/check_mapping_replay.py` (#103) in the same checkout. The second
+file is only needed to verify the saved recordings. No viewer is required.
 
 ```sh
 umask 077
 work=$(mktemp -d)
-stage="$work/modules"
-mkdir "$stage"
-git fetch origin 852609a92dec614bd5e266bff646316dfd6ce4f5 e0c40598bca0aad7125eef1a6eafe2c9bf643435
-git archive 852609a mapping | tar -x -C "$stage"
-git archive e0c4059 scripts/check_mapping_replay.py | tar -x -C "$stage"
 bazel build --lockfile_mode=off -c opt //third_party/open_vins:live
 cp bazel-bin/third_party/open_vins/live "$work/live"
 compare_oak() {
-  PYTHONPATH="$stage:$PWD:$PWD/third_party/open_vins" uv run --no-project --python 3.12 \
+  PYTHONPATH="$PWD:$PWD/third_party/open_vins" uv run --no-project --python 3.12 \
     --with numpy --with opencv-python-headless --with eclipse-zenoh==1.10.2 \
     --with 'rerun-sdk[catalog]==0.47.0' --with psutil python -P "$@"
 }
@@ -445,7 +438,10 @@ Count raw pairs, emitted frames, pose rows and initialized rows separately.
 Offline replay recomputes depth from the original images for every pose row,
 including rows before visual initialization. Only initialized poses enter
 the mapper. Live worker skips remain in the dataset for comparison.
-Initialization delay and missing startup time start at the first pair.
+All startup delays start at the first left exposure. `first_pose_s` measures
+the delay to the first CSV row. `first_visual_ready_s` measures the delay
+to the first row with `initialized=1`. `init_s` retains this second meaning.
+Missing milestones are null. The first grid can arrive later still.
 After the first grid, stale time counts portions of gaps beyond 0.5 seconds
 through the final pair, in device time. Maximum consecutive position step
 and signed final minus initial Z use initialized poses. Elapsed wall time
@@ -453,7 +449,8 @@ includes validation, export, OpenVINS, depth, mapping and optional recording.
 A run without grids reports missing coverage and exits unsuccessfully.
 
 On one synthetic roll, both resolutions produced 60 pose rows and depth images
-from 80 pairs. Only 17 rows were initialized, yielding 17 grids. The first
+from 80 pairs. The first pose arrived after 1.00 s and the first visually
+initialized pose after 3.15 s. Only 17 rows were initialized, yielding 17 grids. The first
 3.15 of 3.95 seconds lacked grids, with zero later stale time. Maximum step
 was 0.238 mm and Z changed by −0.00098 mm. Host elapsed times were 2.20 s
 and 2.11 s respectively. Single runs cannot establish a speed advantage.
