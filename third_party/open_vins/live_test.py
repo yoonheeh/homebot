@@ -57,9 +57,9 @@ def measurements():
     return data + b"E\n"
 
 
-def run(binary, output, data, error=None, stream=None):
+def run(binary, output, data, error=None, stream=None, flag="--pose-fd"):
     result = subprocess.run(
-        [binary, output] + (["--pose-fd", str(stream.fileno())] if stream else []),
+        [binary, output] + ([flag, str(stream.fileno())] if stream else []),
         pass_fds=(stream.fileno(),) if stream else (),
         check=False,
         input=CALIBRATION + data,
@@ -70,6 +70,7 @@ def run(binary, output, data, error=None, stream=None):
         assert result.returncode == 1 and error in result.stderr, result.stderr
     else:
         assert result.returncode == 0, result.stderr
+    return result.stderr
 
 
 with tempfile.TemporaryDirectory() as directory:
@@ -93,6 +94,19 @@ with tempfile.TemporaryDirectory() as directory:
     assert rows and all(
         len(r) == 15 and all(math.isfinite(x) and x >= 0 for x in r[9:]) for r in rows
     )
+    original = output.read_bytes()
+    with tempfile.TemporaryFile(mode="w+") as stream:
+        log = run(
+            binary, output, measurements(), stream=stream, flag="--pose-status-fd"
+        )
+        stream.seek(0)
+        status = [list(map(float, row)) for row in csv.reader(stream)]
+    assert output.read_bytes() == original
+    assert [r[:-1] for r in status] == rows
+    assert any(r[-1] == 1 and r[8] == 0 for r in status if r[0] < 4)
+    assert any(r[-1] == 0 and r[8] == 1 for r in status if r[0] >= 4)
+    assert log.count(b"from first image") == 2
+    assert log.index(b"First fresh pose") < log.index(b"First full visual update")
     still = [p for p in poses if p[0] < 4]
     assert len(still) >= 10
     assert all(poses[i - 1][0] < poses[i][0] for i in range(1, len(poses)))
