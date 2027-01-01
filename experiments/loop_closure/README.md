@@ -16,6 +16,14 @@ c++ -std=c++17 -O2 replay.cpp -o "$work/replay" \
 python3 check.py "$work/replay"
 ```
 
+## Repeat a run with linear search
+
+Run `python3 check.py "$work/replay" --linear` twice to compare accepted node pairs and final errors. The flag applies to mapping and every restart. Without it, RTAB-Map uses its default search settings.
+
+For offline comparisons, `--linear` scans the descriptors directly when assigning visual words (`Kp/NNStrategy=0`) and matching features between images (`Vis/CorNNType=0`). This avoids variation from building and searching randomized KD trees. Scanning more descriptors can slow down larger maps. Other library versions or platforms may still give different results. Compare matches and poses separately from timing, memory and database size.
+
+Both modes accepted the same five false matches in six duplicate-scene frames in this fixture. Repeatability alone cannot identify the correct location.
+
 ## What the replay measures
 
 `check.py` writes temporary files with the [live.cpp](../../third_party/open_vins/live.cpp#L62) CSV header. It scores the local position unchanged as the odometry-only baseline. This costs no additional map storage or matching time and cannot recognize a restart. The fixture starts each session at local zero with axes aligned to the map. After restart the distance between local zero and the true start measures the error from assuming the old origin still applies.

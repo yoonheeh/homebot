@@ -1,5 +1,6 @@
 """Generate OpenVINS CSV fixtures and score RTAB-Map in independent processes."""
 
+import argparse
 import math
 from pathlib import Path
 import resource
@@ -33,7 +34,7 @@ def run(directory, case, first, count):
     start = time.monotonic()
     with csv.open() as poses:
         output = subprocess.check_output(
-            [sys.argv[1], "map" if mapping else "loc", str(db), str(seed)],
+            [args.replay, "map" if mapping else "loc", str(db), str(seed), *flags],
             stdin=poses,
             text=True,
         )
@@ -74,6 +75,12 @@ def run(directory, case, first, count):
     print(f"alias false accepts={len(matches)}/{count}")
     return True
 
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("replay")
+parser.add_argument("--linear", action="store_true", help="use linear feature searches")
+args = parser.parse_args()
+flags = ["--linear"] if args.linear else []
 
 with tempfile.TemporaryDirectory() as tmp:
     directory = Path(tmp)

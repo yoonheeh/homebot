@@ -11,25 +11,32 @@
 
 using rtabmap::Transform;
 
-int main(int argc, char **argv) try {
-  if (argc != 4)
-    throw std::runtime_error("Usage: replay map|loc database first_texture");
+int main(int argc, char** argv) try {
+  const bool linear = argc == 5 && std::string(argv[4]) == "--linear";
+  if (argc != 4 && !linear)
+    throw std::runtime_error(
+        "Usage: replay map|loc database first_texture [--linear]");
   const bool mapping = std::string(argv[1]) == "map";
   if (!mapping && std::string(argv[1]) != "loc")
     throw std::runtime_error("bad mode");
   cv::setNumThreads(1);
   rtabmap::Rtabmap slam;
-  slam.init({{"Mem/IncrementalMemory", mapping ? "true" : "false"},
-             {"Mem/InitWMWithAllNodes", "true"},
-             {"Mem/LocalizationReadOnly", "true"},
-             {"Mem/STMSize", "5"},
-             {"RGBD/ProximityBySpace", "false"},
-             {"RGBD/ProximityByTime", "false"},
-             {"RGBD/LinearUpdate", "0"},
-             {"RGBD/AngularUpdate", "0"},
-             {"RGBD/StartAtOrigin", "false"},
-             {"Rtabmap/LoopThr", "0.11"}},
-            argv[2]);
+  rtabmap::ParametersMap parameters{
+      {"Mem/IncrementalMemory", mapping ? "true" : "false"},
+      {"Mem/InitWMWithAllNodes", "true"},
+      {"Mem/LocalizationReadOnly", "true"},
+      {"Mem/STMSize", "5"},
+      {"RGBD/ProximityBySpace", "false"},
+      {"RGBD/ProximityByTime", "false"},
+      {"RGBD/LinearUpdate", "0"},
+      {"RGBD/AngularUpdate", "0"},
+      {"RGBD/StartAtOrigin", "false"},
+      {"Rtabmap/LoopThr", "0.11"}};
+  if (linear) {
+    parameters["Kp/NNStrategy"] = "0";
+    parameters["Vis/CorNNType"] = "0";
+  }
+  slam.init(parameters, argv[2]);
   const rtabmap::CameraModel camera(400, 400, 320, 240);
   const cv::Mat depth(480, 640, CV_16UC1, cv::Scalar(2000));
   std::string line;
@@ -66,7 +73,7 @@ int main(int argc, char **argv) try {
   }
   slam.close(mapping);
   return 0;
-} catch (const std::exception &e) {
+} catch (const std::exception& e) {
   std::cerr << e.what() << "\n";
   return 1;
 }
