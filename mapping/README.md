@@ -61,3 +61,26 @@ unknown. Bresenham rays mark intermediate cells free. Hits always win,
 so moving obstacles leave marks. A clear ray at one height cannot establish
 chassis clearance. Use for offline inspection only. Keep recordings short
 and local because depth and the rectangular text map must fit in memory.
+
+## Confirm the publisher before starting a live grid
+
+With the matching publisher and `infrastructure/zenoh/openvins_run.py` installed, run the following from the checkout root. Replace 0 with the measured floor height in the OpenVINS local frame.
+
+```sh
+uv run --no-project --with numpy --with eclipse-zenoh==1.10.2 python -m mapping.live --floor-m 0 --confirm-run
+```
+
+Add `--connect tcp/127.0.0.1:7447` to use an explicit Zenoh endpoint.
+Pose and depth must carry the same stream ID, exposure time and positive
+publisher generation. The publisher increments a persistent counter for
+each run. The grid echoes that generation and the depth sequence number.
+
+Before the first usable pair or a switch to a newer run, the mapper
+asks the current publisher to confirm the stream ID and generation.
+A missing or conflicting reply leaves the existing map intact and produces
+no grid for that pair. Later pairs can retry. Updates for the accepted run
+do not query again. Confirmation does not establish tracking quality.
+
+Omit `--confirm-run` for offline fixtures without a publisher. In this
+mode, a cold mapper can accept a delayed pair before the current run.
+Legacy pairs without a generation cannot establish restart order.
