@@ -14,3 +14,6 @@ train/data_converter/data
 
 # Per-worktree Firefly SSH settings
 /config/firefly.ssh
+
+# Private local OAK-D recordings and associated logs
+/datasets/
