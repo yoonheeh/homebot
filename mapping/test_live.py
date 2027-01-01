@@ -488,3 +488,78 @@ class LiveTest(unittest.TestCase):
             self.assertFalse(any("resumed" in line for line in logs.output))
             self.assertTrue(feed(m, pair(3)))
             self.assertIn("resumed", logs.output[-1])
+
+    def test_ordered_restart_rejects_unseen_run(self):
+        for order in (1, -1):
+            m = live.Mapper(0)
+            current = ordered_pair(4, B, 2)
+            first = feed(m, current[::order])
+            self.assertEqual(first[0][0]["generation"], 2)
+            before = m.cells.copy()
+            first_half, second_half = ordered_pair(9, B, 2)[::order]
+            self.assertFalse(feed(m, [first_half]))
+            for stale in (
+                ordered_pair(4, A, 1),
+                ordered_pair(8, A, 1),
+                ordered_pair(10, A, 1),
+                ordered_pair(9, A, 2),
+                ordered_pair(9, B, 3),
+                pair(9, C),
+            ):
+                self.assertFalse(feed(m, stale[::order]))
+                np.testing.assert_array_equal(m.cells, before)
+            self.assertEqual(feed(m, [second_half])[0][0]["device_s"], 9)
+            newest = ordered_pair(1, C, 3)
+            self.assertEqual(feed(m, newest[::order]), feed(live.Mapper(0), newest))
+            self.assertFalse(feed(m, ordered_pair(12, B, 2)))
+            self.assertTrue(feed(m, ordered_pair(2, C, 3)))
+
+    def test_partial_generation_expires_and_can_be_superseded(self):
+        for order in (1, -1):
+            m = live.Mapper(0)
+            feed(m, ordered_pair(1, A, 1))
+            for t in range(2, 6):
+                self.assertFalse(feed(m, [ordered_pair(t, B, 100)[::order][0]], t / 6))
+            self.assertTrue(feed(m, ordered_pair(6, A, 1), 1.5))
+            self.assertFalse(feed(m, [ordered_pair(7, B, 2)[::order][0]], 2))
+            self.assertTrue(feed(m, ordered_pair(1, C, 3), 2.1))
+
+    def test_active_and_candidate_same_exposure(self):
+        for order in (1, -1):
+            m = live.Mapper(0)
+            feed(m, ordered_pair(1, B, 2))
+            active = ordered_pair(2, B, 2)[::order]
+            future = ordered_pair(2, C, 3)[::-order]
+            self.assertFalse(feed(m, [active[0], future[0]]))
+            self.assertEqual(feed(m, [active[1]])[0][0]["generation"], 2)
+            self.assertEqual(feed(m, [future[1]])[0][0]["generation"], 3)
+            self.assertFalse(feed(m, ordered_pair(3, B, 2)))
+
+    def test_generation_validation_and_legacy_upgrade(self):
+        for bad in (None, False, True, -1, 0, 1.0, "1", 2**63):
+            m = live.Mapper(0)
+            self.assertFalse(feed(m, ordered_pair(1, A, bad)))
+            self.assertTrue(feed(m, ordered_pair(1, A, 1)))
+        for order in (1, -1):
+            m = live.Mapper(0)
+            legacy = feed(m, pair(1))
+            self.assertNotIn("generation", legacy[0][0])
+            valid = ordered_pair(2, B, 2**63 - 1)[::order]
+            self.assertFalse(
+                feed(
+                    m,
+                    [
+                        valid[0],
+                        pair(2, B)[::order][1],
+                        ordered_pair(2, B, 2)[::order][1],
+                    ],
+                )
+            )
+            self.assertEqual(feed(m, [valid[1]])[0][0]["generation"], 2**63 - 1)
+            self.assertFalse(feed(m, pair(3, B) + pair(3, C)))
+            self.assertTrue(feed(m, ordered_pair(3, B, 2**63 - 1)))
+
+
+def ordered_pair(t, stream, generation):
+    extra = {"generation": generation}
+    return pair(t, stream, pose=extra, depth=extra)

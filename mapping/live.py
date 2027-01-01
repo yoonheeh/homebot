@@ -6,8 +6,10 @@ one JSON line, then uint8 rows from low to high Y (unknown 0, free 1, hit 2).
 Dense images need three samples at least 10 cm above the floor spanning
 8 cm vertically in a cell, twice in a row. Thin or low objects can be missed.
 Single-row scans report endpoints immediately. Two clear views remove a hit.
-A usable pair from an unseen stream starts a new run. UUIDs cannot identify delayed
-runs that this mapper never saw, including those before mapper startup.
+For one publisher, send the same persistent generation (1..2^63-1) on
+pose and depth. Once a usable pair commits, older runs cannot replace it.
+Before that first pair a cold mapper cannot identify delayed runs. Legacy
+pairs without generation remain unordered until an ordered run takes over.
 Mapper restart clears cells and keeps the depth sequence in grid headers.
 Only pair samples received within one second. Restart the mapper after
 256 publisher restarts. Initialization alone does not establish tracking.
@@ -22,6 +24,7 @@ import re
 import threading
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 
 import numpy as np
 import zenoh
@@ -128,7 +131,13 @@ def parse(key, raw):
     seq, t = h["seq"], h["device_s"]
     if type(seq) != int or not 0 <= seq < 2**64 or not number(t) or not 0 <= t <= 2**53:
         raise ValueError("invalid sequence or timestamp")
-    return h["stream_id"], seq, t, pose(h) if key == POSE else depth(h, body)
+    generation = h.get("generation")
+    if "generation" in h and (
+        type(generation) is not int or not 1 <= generation < 2**63
+    ):
+        raise ValueError("invalid publisher generation")
+    value = pose(h) if key == POSE else depth(h, body)
+    return h["stream_id"], seq, t, value, generation
 
 
 def dense_observations(image, intrinsics, center, rotation, resolution, floor):
@@ -163,6 +172,14 @@ def dense_observations(image, intrinsics, center, rotation, resolution, floor):
     return hits, free - hits
 
 
+@dataclass
+class Candidate:
+    stream: str
+    generation: int | None
+    started: float
+    last: dict = field(default_factory=dict)
+
+
 class Mapper:
     def __init__(self, floor, resolution=0.1):
         if not number(floor) or resolution not in (0.1, 0.25):
@@ -177,6 +194,7 @@ class Mapper:
         self.next_height_warning = -math.inf
         self.height_warning_active = False
         self.stream = None
+        self.generation = None
         self.retired = set()
         self.pending = {}
         self.last = {}
@@ -184,7 +202,7 @@ class Mapper:
 
     def receive(self, key, raw, now):
         try:
-            stream, seq, t, value = parse(key, raw)
+            stream, seq, t, value, generation = parse(key, raw)
         except (
             ValueError,
             KeyError,
@@ -196,22 +214,44 @@ class Mapper:
             return None
         if stream in self.retired:
             return None
-        # Only one run may fill the pairing queue. Keep the current map and
-        # sequence history while a possible restart waits for its other half.
-        if self.candidate and now - self.candidate[1] > 1:
-            self.pending.clear()
-            self.candidate = None
-        if self.candidate and stream != self.candidate[0]:
-            return None
-        last = self.last
-        if stream != self.stream:
-            if len(self.retired) >= 256:
-                logger.error("restart mapper: session limit reached")
+        current = stream == self.stream
+        if current:
+            if generation != self.generation:
                 return None
-            if not self.candidate:
-                self.pending.clear()
-                self.candidate = (stream, now, {})
-            last = self.candidate[2]
+        elif self.generation is not None and (
+            generation is None or generation <= self.generation
+        ):
+            return None
+
+        # Do not let one half of a future run advance the accepted generation.
+        # Keep current ordered traffic usable while the candidate is incomplete.
+        candidate = self.candidate
+        if candidate and now - candidate.started > 1:
+            self.drop_pending(candidate.stream)
+            self.candidate = candidate = None
+        if current:
+            if candidate and self.generation is None:
+                return None
+            last = self.last
+        else:
+            if candidate and stream != candidate.stream:
+                if generation is None or (
+                    candidate.generation is not None
+                    and generation <= candidate.generation
+                ):
+                    return None
+                self.drop_pending(candidate.stream)
+                candidate = None
+            if not candidate:
+                if len(self.retired) >= 256:
+                    logger.error("restart mapper: session limit reached")
+                    return None
+                if self.generation is None:
+                    self.pending.clear()
+                self.candidate = candidate = Candidate(stream, generation, now)
+            if generation != candidate.generation:
+                return None
+            last = candidate.last
         if key in last:
             previous, stamp = last[key]
             if seq <= previous or t <= stamp:
@@ -220,26 +260,29 @@ class Mapper:
             if seq != previous + 1:
                 logger.warning("%s gap of %d", key, seq - previous - 1)
         last[key] = (seq, t)
-        if self.candidate:
-            self.candidate = (stream, now, last)
-        for stamp, (topic, arrival, _) in list(self.pending.items()):
+        for run, stamp in list(self.pending):
+            if run != stream:
+                continue
+            topic, arrival, _ = self.pending[run, stamp]
             if now - arrival > 1 or (topic != key and stamp < t):
                 logger.debug("expired or unmatched %s at %s", topic, stamp)
-                del self.pending[stamp]
-        match = self.pending.pop(t, None)
+                del self.pending[run, stamp]
+        match = self.pending.pop((stream, t), None)
         if match is None:
             if len(self.pending) >= 16:
                 logger.warning("dropping oldest unmatched sample")
                 del self.pending[next(iter(self.pending))]
-            self.pending[t] = (key, now, value)
+            self.pending[stream, t] = (key, now, value)
             return None
-        return (
-            self.integrate(t, value, match[2], now)
-            if key == POSE
-            else self.integrate(t, match[2], value, now)
-        )
+        imu, data = (value, match[2]) if key == POSE else (match[2], value)
+        return self.integrate(t, imu, data, now, None if current else candidate)
 
-    def integrate(self, t, imu, data, now):
+    def drop_pending(self, stream):
+        for key in list(self.pending):
+            if key[0] == stream:
+                del self.pending[key]
+
+    def integrate(self, t, imu, data, now, candidate):
         transform = data["imu_to_camera"]
         rotation = imu[1] @ transform[:, :3].T
         center = imu[0] - rotation @ transform[:, 3]
@@ -268,7 +311,9 @@ class Mapper:
             )
         if not hits and not free:
             self.previous.fill(0)
-            if not self.pending:
+            if candidate and not any(
+                run == candidate.stream for run, _ in self.pending
+            ):
                 self.candidate = None
             return None
         if self.height_warning_active:
@@ -281,10 +326,13 @@ class Mapper:
             )
             self.height_warning_active = False
         side = len(self.cells)
-        if self.candidate:
+        if candidate:
             if self.stream:
                 self.retired.add(self.stream)
-            self.stream, _, self.last = self.candidate
+                self.drop_pending(self.stream)
+            self.stream = candidate.stream
+            self.generation = candidate.generation
+            self.last = candidate.last
             self.candidate = None
             self.cells.fill(0)
             self.previous.fill(0)
@@ -320,6 +368,8 @@ class Mapper:
             "resolution_m": self.resolution,
             "origin_xy_m": (self.origin * self.resolution).tolist(),
         }
+        if self.generation is not None:
+            h["generation"] = self.generation
         return (
             json.dumps(h, separators=(",", ":")).encode() + b"\n" + self.cells.tobytes()
         )
