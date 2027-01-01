@@ -218,3 +218,7 @@ To run scripts inside the virtual environment:
 <pre>
 uv run python path/to/script.py
 </pre>
+
+## Live mapping
+
+[Replay a local map or run supervised Firefly capture](scripts/manual_mapping.md) with manual control in a separate terminal.
