@@ -150,6 +150,9 @@ def main(argv=None):
             *calibration,
         ],
     ]
+    if args.mode == "desktop":
+        for command in commands:
+            command.append("--confirm-run")
     if not args.matplotlib:
         commands[1].extend(["--rerun", "--depth"])
         if args.trail:

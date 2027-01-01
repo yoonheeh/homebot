@@ -33,6 +33,7 @@ class CalibrationTest(unittest.TestCase):
                 )
                 execute.assert_called_once()
                 command = execute.call_args.args[1]
+                self.assertNotIn("--confirm-run", command)
                 self.assertEqual(
                     command[1:4], ["oak_live.py", "--zenoh", "--metric-depth"]
                 )
@@ -184,6 +185,7 @@ class ReplayTest(unittest.TestCase):
             self.assertTrue(endpoint.startswith("tcp/127.0.0.1:"))
             for command in commands:
                 self.assertEqual(command[-2:], ["--connect", endpoint])
+                self.assertNotIn("--confirm-run", command)
             self.assertEqual(
                 [c[1] for c in commands],
                 ["-m", "apps/pose_viewer/viewer.py", "scripts/mapping_replay.py"],
@@ -199,8 +201,18 @@ class ReplayTest(unittest.TestCase):
             )
             manual_mapping.main(["desktop", "--floor-m", "-0.4", "--matplotlib"])
             self.assertNotIn("--rerun", run.call_args.args[0][1])
-            self.assertEqual(run.call_args.args[0][0][-1], "-0.4")
+            mapper = run.call_args.args[0][0]
+            self.assertEqual(mapper[mapper.index("--floor-m") + 1], "-0.4")
             self.assertEqual(len(run.call_args.args[0]), 2)
+
+    def test_desktop_confirms_run_in_both_children(self):
+        with patch.object(manual_mapping, "supervise") as run:
+            for flags in ([], ["--matplotlib"]):
+                with self.subTest(flags=flags):
+                    manual_mapping.main(["desktop", "--floor-m", "0", *flags])
+                    mapper, viewer = run.call_args.args[0]
+                    self.assertEqual(mapper.count("--confirm-run"), 1)
+                    self.assertEqual(viewer.count("--confirm-run"), 1)
 
     def test_recording(self):
         with (

@@ -63,14 +63,23 @@ Update the Firefly producer, desktop mapper and viewer together. Build
 `live` from the same revision as `third_party/open_vins/pose_stream.py`
 so the publisher reads the matching estimator output. Keep `oak_live.py`,
 `metric_depth.py` and the shared OAK capture modules from that checkout.
-On desktop use the corresponding `mapping/live.py` and `apps/pose_viewer/`.
+On desktop use the corresponding `mapping/live.py`, `apps/pose_viewer/`
+and `infrastructure/zenoh/openvins_run.py`.
 
 Use one Firefly publisher and keep its state directory across restarts.
 The producer increments `$XDG_STATE_HOME/homebot/openvins-generation`
 (default `~/.local/state/homebot/openvins-generation`) for each run.
 Pose and depth share the number and the mapper copies it into each grid.
-Older messages cannot replace a newer run. Legacy replay fixtures without
-a number remain usable on their own.
+Before accepting the first run or switching runs, the desktop mapper and
+viewer each ask the publisher on `homebot/openvins/current/v1` for its
+current generation and stream ID. The launcher passes `--confirm-run` to
+both programs in desktop mode. This prevents a delayed message from an
+old run from starting a map when the desktop has just connected.
+
+If the desktop shows no poses or grid, check that a single updated Firefly
+publisher is running and that Zenoh queries and replies can travel between
+the two hosts. Synthetic replay uses its own isolated router and skips the
+live check. Legacy replay fixtures without a generation still work on their own.
 
 1. Obtain explicit approval and exclusive use of the Firefly and OAK before
    deployment. Follow [OpenVINS setup](../third_party/open_vins/README.md#live-stereo-and-imu-on-firefly)
