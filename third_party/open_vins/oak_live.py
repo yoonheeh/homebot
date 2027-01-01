@@ -11,6 +11,7 @@ from pathlib import Path
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seconds", type=float, default=60)
+    parser.add_argument("--dataset", type=Path)
     parser.add_argument("--output", default="poses.csv")
     parser.add_argument(
         "--motion", type=Path, help="Write per-frame optical flow and gyro peaks"
@@ -62,11 +63,26 @@ if __name__ == "__main__":
 
             stream_id = uuid.uuid4().hex
             command.extend(["--stream-id", stream_id])
+    recording = nullcontext()
+    if args.dataset:
+        if Path(__file__).with_name("capture.py").is_file():
+            from dataset import Writer
+        else:
+            from infrastructure.tools.calibration.oakd.dataset import Writer
+        recording = Writer(
+            args.dataset,
+            poses=str(Path(args.output).resolve()),
+            motion=str(args.motion.resolve()) if args.motion else None,
+            stream_id=stream_id if args.metric_depth else None,
+        )
     with (
+        recording as writer,
         args.motion.open("x") if args.motion else nullcontext() as motion,
         subprocess.Popen(command, stdin=subprocess.PIPE) as process,
         dai.Pipeline() as pipeline,
     ):
+        if writer:
+            capture = partial(capture, dataset=writer)
         inputs = (pipeline, process.stdin, args.seconds, motion, args.stop_file)
         if args.metric_depth:
             metric_depth.capture_with_depth(capture, stream_id, args.connect, *inputs)

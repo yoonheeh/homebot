@@ -152,9 +152,10 @@ class DepthTest(unittest.TestCase):
         self.assertRegex(run, "^[0-9a-f]{32}$")
         self.assertEqual(run, capture.call_args.args[1])
 
-    def run_capture(self, worker, profile=None):
+    def run_capture(self, worker, profile=None, dataset=None):
         pipeline = Mock()
         dev = pipeline.getDefaultDevice.return_value
+        dev.readFactoryCalibrationRaw.return_value = b"factory"
         dev.getDeviceName.return_value = "OAK-D-LITE"
         dev.getConnectedIMU.return_value = "BMI270"
         cal = dev.readCalibration.return_value
@@ -171,6 +172,7 @@ class DepthTest(unittest.TestCase):
             f = Mock()
             f.getSequenceNum.return_value = ms
             f.getTimestampDevice.return_value = timedelta(milliseconds=ms)
+            f.getTimestamp.return_value = timedelta(milliseconds=ms + 1000)
             f.getCvFrame.return_value = np.full((400, 640), ms, np.uint8)
             return f
 
@@ -197,7 +199,15 @@ class DepthTest(unittest.TestCase):
         stop.exists.side_effect = [False] * 4 + [True]
         pipe = io.BytesIO()
         with patch("builtins.print"):
-            capture(pipeline, pipe, 10, stop_file=stop, depth=worker, profile=profile)
+            capture(
+                pipeline,
+                pipe,
+                10,
+                stop_file=stop,
+                depth=worker,
+                profile=profile,
+                dataset=dataset,
+            )
         self.assertEqual(pipeline.create.call_count, 3)
         return pipe.getvalue()
 
@@ -213,11 +223,31 @@ class DepthTest(unittest.TestCase):
         np.testing.assert_allclose(lr, LR)
         np.testing.assert_allclose(cameras[0][2], T)
 
+    def test_original_before_remap(self):
+        if Path(__file__).with_name("calibration.py").is_file():
+            import dataset
+        else:
+            from infrastructure.tools.calibration.oakd import dataset
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict(globals(), D=np.array([0.15, 0, 0, 0, 0])),
+        ):
+            root = Path(directory) / "run"
+            expected = self.run_capture(None)
+            with dataset.Writer(root) as writer:
+                actual = self.run_capture(None, dataset=writer)
+            exported = io.BytesIO()
+            dataset.export(root, exported)
+            self.assertTrue(actual == expected == exported.getvalue())
+            self.assertNotIn(bytes([20]) * 512000, actual)
+            self.assertIn(bytes([20]) * 512000, (root / "samples").read_bytes())
+
     def test_profile_replay(self):
         if Path(__file__).with_name("calibration.py").is_file():
             import calibration
+            import dataset
         else:
-            from infrastructure.tools.calibration.oakd import calibration
+            from infrastructure.tools.calibration.oakd import calibration, dataset
 
         raw = self.run_capture(None)
         rotation = cv2.Rodrigues(np.array([0.1, 0.2, -0.1]))[0]
@@ -252,7 +282,38 @@ class DepthTest(unittest.TestCase):
                 expected = io.BytesIO()
                 calibration.replay(io.BytesIO(raw), expected, data)
                 worker = Mock()
-                actual = self.run_capture(worker, Profile(path))
+
+                root = Path(directory) / "run"
+                with dataset.Writer(root) as writer:
+                    actual = self.run_capture(worker, Profile(path), writer)
+                exported = io.BytesIO()
+                dataset.export(root, exported)
+                self.assertTrue(exported.getvalue() == actual)
+                info = dataset.validate(root)
+                self.assertEqual(info["rejected_images"], 1)
+                self.assertGreater(info["streams"]["left"]["lost"], 0)
+                items = list(dataset.events(root, info))
+                pairs = [(f, b) for k, f, b in items if k == "pair"]
+                self.assertEqual(len(pairs), 3)
+                for (fields, pixels), ms in zip(pairs, [20, 80, 140]):
+                    self.assertEqual(fields[:4], [ms / 1000, ms, ms / 1000, ms])
+                    self.assertEqual(fields[-1], (1000 + ms) / 1000)
+                    self.assertTrue(pixels == bytes([ms]) * calibration.PAIR)
+                self.assertEqual(
+                    items[0][1], [0.005, 5, 0.005, 5, 0.1, -0.2, 0.3, 0.05, 2.0, 3.0]
+                )
+                samples = root / "samples"
+                saved = samples.read_bytes()
+                for broken in [
+                    saved[:-100],
+                    saved.replace(bytes([80]) * 100, bytes(100), 1),
+                ]:
+                    samples.write_bytes(broken)
+                    with self.assertRaises(ValueError):
+                        dataset.validate(root)
+                samples.unlink()
+                with self.assertRaises(FileNotFoundError):
+                    dataset.validate(root)
                 self.assertTrue(
                     actual == expected.getvalue(), "live stream differs from replay"
                 )
@@ -357,6 +418,7 @@ class DepthTest(unittest.TestCase):
         pub.put.side_effect = stall
         with depth.ThreadPoolExecutor(max_workers=1) as pool:
             worker = depth.Worker(pub, "a" * 32, pool)
+            worker.dataset = Mock()
             worker.configure([(K, D, T)] * 2, LR)
             images = [np.zeros((400, 640), np.uint8)] * 2
             worker.offer(0.001, images)
@@ -368,6 +430,10 @@ class DepthTest(unittest.TestCase):
             finally:
                 release.set()
             worker.pending.result()
+            worker.dataset.event.assert_any_call("depth", 99, "busy")
+            worker.dataset.event.assert_any_call("depth", 0.001, "published", 0)
+            worker.offer(0.1, images)
+            worker.dataset.event.assert_called_with("depth", 0.1, "throttled")
             pub.put.assert_called_once()
             header, body = pub.put.call_args.args[0].split(b"\n", 1)
             self.assertEqual(json.loads(header)["device_s"], 0.001)
