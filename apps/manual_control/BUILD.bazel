@@ -28,8 +28,6 @@ cc_binary(
         "//mechanism/common:telemetry_queue_defs",
         "//mechanism/estimation:state_estimator_lib",
         "//mechanism/hal:data_reader_lib",
-        "@cppzmq",
-        "@libzmq",
     ],
 )
 

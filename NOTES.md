@@ -20,7 +20,7 @@ and visualization. We need a build/dependency story for both languages.
   `pip.parse`). uv handles messy native/ML wheels (numpy, opencv, RKNN) far
   better than Bazel does.
 - **The two never link.** C++ and Python communicate only over IPC (serial
-  frames / ZeroMQ / stdout pipes) — i.e. across process boundaries. Neither
+  frames / Zenoh / stdout pipes) — i.e. across process boundaries. Neither
   imports nor links the other at build time, so there is no build-time
   dependency for a single build system to coordinate.
 
