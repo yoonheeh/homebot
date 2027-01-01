@@ -3,7 +3,9 @@
 import io
 import json
 import runpy
+import shutil
 import sys
+import tempfile
 import threading
 import unittest
 from datetime import timedelta
@@ -11,19 +13,18 @@ from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
 import cv2
-import numpy as np
-
 import metric_depth as depth
+import numpy as np
 import pose_stream
 
 with patch.dict(sys.modules, depthai=MagicMock()):
     import oak_live
 
     if Path(__file__).with_name("capture.py").is_file():
-        from capture import capture
+        from capture import Profile, capture
     else:
         sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-        from infrastructure.tools.calibration.oakd.capture import capture
+        from infrastructure.tools.calibration.oakd.capture import Profile, capture
 
 K = np.array([[400.0, 0, 320], [0, 400, 200], [0, 0, 1]])
 D = np.zeros(5)
@@ -151,62 +152,199 @@ class DepthTest(unittest.TestCase):
         self.assertRegex(run, "^[0-9a-f]{32}$")
         self.assertEqual(run, capture.call_args.args[1])
 
+    def run_capture(self, worker, profile=None):
+        pipeline = Mock()
+        dev = pipeline.getDefaultDevice.return_value
+        dev.getDeviceName.return_value = "OAK-D-LITE"
+        dev.getConnectedIMU.return_value = "BMI270"
+        cal = dev.readCalibration.return_value
+        cal.getCameraIntrinsics.return_value = K.tolist()
+        cal.getDistortionCoefficients.return_value = D.tolist()
+        cal.getImuToCameraExtrinsics.return_value = np.column_stack(
+            (np.eye(3), [1.0, 2.0, 3.0])
+        ).tolist()
+        cal.getCameraExtrinsics.return_value = np.column_stack(
+            (np.eye(3), [-8.0, 0.0, 0.0])
+        ).tolist()
+
+        def frame(ms):
+            f = Mock()
+            f.getSequenceNum.return_value = ms
+            f.getTimestampDevice.return_value = timedelta(milliseconds=ms)
+            f.getCvFrame.return_value = np.full((400, 640), ms, np.uint8)
+            return f
+
+        left, right, imu = Mock(), Mock(), Mock()
+        for cam, stamps in [(left, [10, 20, 80, 140]), (right, [20, 80, 140])]:
+            cam.build.return_value.requestOutput.return_value.createOutputQueue.return_value.tryGet.side_effect = list(
+                map(frame, stamps)
+            )
+        pipeline.create.side_effect = [left, right, imu]
+        packets = []
+        for ms in (5, 25, 40, 85, 105, 145):
+            sensor = Mock(sequence=ms, x=ms / 100, y=2.0, z=3.0)
+            sensor.getTimestampDevice.return_value = timedelta(milliseconds=ms)
+            gyro = Mock(sequence=ms, x=0.1, y=-0.2, z=0.3)
+            gyro.getTimestampDevice.return_value = timedelta(milliseconds=ms)
+            packets.append(Mock(acceleroMeter=sensor, gyroscope=gyro))
+        imu.out.createOutputQueue.return_value.tryGetAll.side_effect = [
+            [Mock(packets=packets)],
+            [],
+            [],
+            [],
+        ]
+        stop = Mock()
+        stop.exists.side_effect = [False] * 4 + [True]
+        pipe = io.BytesIO()
+        with patch("builtins.print"):
+            capture(pipeline, pipe, 10, stop_file=stop, depth=worker, profile=profile)
+        self.assertEqual(pipeline.create.call_count, 3)
+        return pipe.getvalue()
+
     def test_capture(self):
-        def run(worker):
-            pipeline = Mock()
-            dev = pipeline.getDefaultDevice.return_value
-            dev.getDeviceName.return_value = "OAK-D-LITE"
-            dev.getConnectedIMU.return_value = "BMI270"
-            cal = dev.readCalibration.return_value
-            cal.getCameraIntrinsics.return_value = K.tolist()
-            cal.getDistortionCoefficients.return_value = D.tolist()
-            cal.getImuToCameraExtrinsics.return_value = np.column_stack(
-                (np.eye(3), [1.0, 2.0, 3.0])
-            ).tolist()
-            cal.getCameraExtrinsics.return_value = np.column_stack(
-                (np.eye(3), [-8.0, 0.0, 0.0])
-            ).tolist()
-
-            def frame(ms):
-                f = Mock()
-                f.getSequenceNum.return_value = ms
-                f.getTimestampDevice.return_value = timedelta(milliseconds=ms)
-                f.getCvFrame.return_value = np.full((400, 640), ms, np.uint8)
-                return f
-
-            left, right, imu = Mock(), Mock(), Mock()
-            for cam, stamps in [(left, [10, 20]), (right, [20])]:
-                cam.build.return_value.requestOutput.return_value.createOutputQueue.return_value.tryGet.side_effect = list(
-                    map(frame, stamps)
-                )
-            pipeline.create.side_effect = [left, right, imu]
-            packets = []
-            for ms in (5, 25):
-                sensor = Mock(sequence=ms, x=0.0, y=0.0, z=0.0)
-                sensor.getTimestampDevice.return_value = timedelta(milliseconds=ms)
-                packets.append(Mock(acceleroMeter=sensor, gyroscope=sensor))
-            imu.out.createOutputQueue.return_value.tryGetAll.side_effect = [
-                [Mock(packets=packets)],
-                [],
-            ]
-            stop = Mock()
-            stop.exists.side_effect = [False, False, True]
-            pipe = io.BytesIO()
-            with patch("builtins.print"):
-                capture(pipeline, pipe, 10, stop_file=stop, depth=worker)
-            self.assertEqual(pipeline.create.call_count, 3)
-            return pipe.getvalue()
-
         worker = Mock()
-        self.assertEqual(run(None), run(worker))
-        worker.offer.assert_called_once()
-        stamp, images = worker.offer.call_args.args
+        self.assertEqual(self.run_capture(None), self.run_capture(worker))
+        self.assertEqual(worker.offer.call_count, 3)
+        stamp, images = worker.offer.call_args_list[0].args
         self.assertEqual(stamp, 0.02)
         for image in images:
             self.assertTrue((image == 20).all())
         cameras, lr = worker.configure.call_args.args
         np.testing.assert_allclose(lr, LR)
         np.testing.assert_allclose(cameras[0][2], T)
+
+    def test_profile_replay(self):
+        if Path(__file__).with_name("calibration.py").is_file():
+            import calibration
+        else:
+            from infrastructure.tools.calibration.oakd import calibration
+
+        raw = self.run_capture(None)
+        rotation = cv2.Rodrigues(np.array([0.1, 0.2, -0.1]))[0]
+        left = np.column_stack((rotation, [0.02, 0.03, 0.04]))
+        right = left.copy()
+        right[0, 3] -= 0.06
+        base = {
+            "gyro_bias": [0] * 3,
+            "accel_bias": [0] * 3,
+            "accel_scale": [1] * 3,
+            "T_cam_imu": [left.tolist(), right.tolist()],
+        }
+        for offset, stamps in [
+            (0, [0.02, 0.08, 0.14]),
+            (0.02, [0.02, 0.08]),
+            (-0.02, [0.08, 0.14]),
+            (-0.015, [0.08, 0.14]),  # first corrected IMU equals first frame
+        ]:
+            with (
+                self.subTest(offset=offset),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                data = dict(base, imu_minus_camera_s=offset)
+                if offset:
+                    data.update(
+                        gyro_bias=[0.01, 0.02, 0.03],
+                        accel_bias=[0.4, 0.5, 0.6],
+                        accel_scale=[1.1, 0.9, 1.2],
+                    )
+                path = Path(directory) / "profile.json"
+                path.write_text(json.dumps(data))
+                expected = io.BytesIO()
+                calibration.replay(io.BytesIO(raw), expected, data)
+                worker = Mock()
+                actual = self.run_capture(worker, Profile(path))
+                self.assertTrue(
+                    actual == expected.getvalue(), "live stream differs from replay"
+                )
+                self.assertEqual(
+                    [c.args[0] for c in worker.offer.call_args_list], stamps
+                )
+                stereo = depth.Stereo(*worker.configure.call_args.args)
+                np.testing.assert_allclose(stereo.transform, left, atol=1e-8)
+                self.assertAlmostEqual(stereo.scale, 400 * 0.06)
+                image = np.random.default_rng(2).integers(
+                    256, size=(400, 640), dtype=np.uint8
+                )
+                z = stereo.compute(image, np.roll(image, -12, axis=1))
+                self.assertAlmostEqual(float(np.nanmedian(z)), 2, delta=0.05)
+
+    def test_standalone_profile(self):
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(shutil.copy(oak_live.__file__, directory))
+            shutil.copy(capture.__code__.co_filename, directory)
+            path = script.with_name("stationary.json")
+            path.write_text(
+                json.dumps(
+                    {
+                        "gyro_bias": [0] * 3,
+                        "accel_bias": [0] * 3,
+                        "accel_scale": [1] * 3,
+                    }
+                )
+            )
+            with (
+                patch.dict(sys.modules, depthai=MagicMock()),
+                patch.object(sys, "path", [directory, *sys.path]),
+                patch(
+                    "sys.argv",
+                    [
+                        str(script),
+                        "--calibration",
+                        str(path),
+                        "--zenoh",
+                        "--metric-depth",
+                    ],
+                ),
+                patch("subprocess.Popen"),
+                patch.object(depth, "capture_with_depth") as launch,
+                self.assertRaises(SystemExit),
+            ):
+                runpy.run_path(str(script), run_name="__main__")
+            configured = launch.call_args.args[0]
+            self.assertEqual(configured.func.__module__, "capture")
+            worker = Mock()
+            self.assertEqual(
+                self.run_capture(worker, configured.keywords["profile"]),
+                self.run_capture(None),
+            )
+            np.testing.assert_allclose(worker.configure.call_args.args[1], LR)
+
+    def test_invalid_profile_before_capture(self):
+        base = {"gyro_bias": [0] * 3, "accel_bias": [0] * 3, "accel_scale": [1] * 3}
+        reflection = T.copy()
+        reflection[0, 0] = -1
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "bad.json"
+            for contents in [
+                None,
+                "{",
+                "{}",
+                *[
+                    json.dumps(dict(base, **change))
+                    for change in [
+                        {"gyro_bias": [0]},
+                        {"accel_bias": [0, 0, float("nan")]},
+                        {"accel_scale": [0, 1, 1]},
+                        {"imu_minus_camera_s": 0.101},
+                        {"T_cam_imu": [T.tolist()]},
+                        {"T_cam_imu": [T.tolist()] * 2},
+                        {"T_cam_imu": [reflection.tolist(), LR.tolist()]},
+                    ]
+                ],
+            ]:
+                if contents is not None:
+                    path.write_text(contents)
+                with (
+                    patch.dict(sys.modules, depthai=MagicMock()),
+                    patch("sys.argv", ["oak_live.py", "--calibration", str(path)]),
+                    patch("sys.stderr", io.StringIO()) as errors,
+                    patch("subprocess.Popen") as process,
+                    self.assertRaises(SystemExit) as error,
+                ):
+                    runpy.run_path(oak_live.__file__, run_name="__main__")
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn("Invalid calibration", errors.getvalue())
+                process.assert_not_called()
 
     def test_stalled(self):
         started, release = threading.Event(), threading.Event()
