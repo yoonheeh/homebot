@@ -586,6 +586,74 @@ class LiveTest(unittest.TestCase):
             self.assertFalse(feed(m, pair(3, B) + pair(3, C)))
             self.assertTrue(feed(m, ordered_pair(3, B, 2**63 - 1)))
 
+    def test_confirm_run_before_first_grid_and_switch(self):
+        for order in (1, -1):
+            self.check_confirmed_switch(order)
+
+    def check_confirmed_switch(self, order):
+        calls = []
+        allowed = (B, 2)
+
+        def confirm(stream, generation):
+            calls.append((stream, generation))
+            return (stream, generation) == allowed
+
+        m = live.Mapper(0, confirm_run=confirm)
+        self.assertFalse(feed(m, pair(1, A)))
+        self.assertFalse(feed(m, ordered_pair(2, A, 1)[::order][:1]))
+        self.assertFalse(calls)
+        self.assertFalse(feed(m, ordered_pair(2, A, 1)[::order][1:]))
+        self.assertEqual(calls, [(A, 1)])
+        self.assertIsNone(m.stream)
+        self.assertFalse(m.cells.any())
+        active = ordered_pair(3, B, 2)[::order]
+        self.assertEqual(feed(m, active), feed(live.Mapper(0), active))
+        self.assertEqual(calls[-1], (B, 2))
+        before = m.cells.copy()
+        previous = m.previous.copy()
+        first, last = ordered_pair(4, B, 2)[::order]
+        self.assertFalse(feed(m, [first]))
+        self.assertFalse(feed(m, ordered_pair(5, C, 3)[::order]))
+        self.assertEqual(m.stream, B)
+        self.assertEqual(m.generation, 2)
+        self.assertFalse(m.retired)
+        np.testing.assert_array_equal(m.cells, before)
+        np.testing.assert_array_equal(m.previous, previous)
+        self.assertTrue(feed(m, [last]))
+        self.assertFalse(feed(m, ordered_pair(9, A, 1)))
+        self.assertEqual(calls, [(A, 1), (B, 2), (C, 3)])
+        allowed = (C, 3)
+        self.assertTrue(feed(m, ordered_pair(5, C, 3)[::order]))
+        self.assertEqual(m.stream, C)
+        self.assertEqual(calls[-1], (C, 3))
+
+    def test_confirmation_unavailable_and_invalid_input(self):
+        calls = []
+
+        def confirm(stream, generation):
+            calls.append((stream, generation))
+            if len(calls) == 1:
+                raise TimeoutError()
+            return len(calls) > 2
+
+        m = live.Mapper(0, confirm_run=confirm)
+        for invalid in ({"initialized": False}, {"position_m": [0, 0, -1]}):
+            self.assertFalse(
+                feed(
+                    m,
+                    pair(
+                        1, A, pose={"generation": 1, **invalid}, depth={"generation": 1}
+                    ),
+                )
+            )
+        self.assertFalse(calls)
+        for t in (2, 3):
+            self.assertFalse(feed(m, ordered_pair(t, A, 1)))
+            self.assertIsNone(m.stream)
+            self.assertFalse(m.cells.any())
+        self.assertTrue(feed(m, ordered_pair(4, A, 1)))
+        self.assertEqual(len(calls), 3)
+
 
 def ordered_pair(t, stream, generation):
     extra = {"generation": generation}

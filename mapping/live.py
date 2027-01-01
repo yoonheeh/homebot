@@ -8,8 +8,9 @@ Dense images need three samples at least 10 cm above the floor spanning
 Single-row scans report endpoints immediately. Two clear views remove a hit.
 For one publisher, send the same persistent generation (1..2^63-1) on
 pose and depth. Once a usable pair commits, older runs cannot replace it.
-Before that first pair a cold mapper cannot identify delayed runs. Legacy
-pairs without generation remain unordered until an ordered run takes over.
+Use --confirm-run to check the publisher before the first grid and each
+switch. Without confirmation a delayed pair may win at startup. Legacy
+pairs without generation require confirmation to be disabled.
 Mapper restart clears cells and keeps the depth sequence in grid headers.
 Only pair samples received within one second. Restart the mapper after
 256 publisher restarts. Initialization alone does not establish tracking.
@@ -181,9 +182,10 @@ class Candidate:
 
 
 class Mapper:
-    def __init__(self, floor, resolution=0.1):
+    def __init__(self, floor, resolution=0.1, confirm_run=None):
         if not number(floor) or resolution not in (0.1, 0.25):
             raise ValueError("expected finite floor and supported resolution")
+        self.confirm_run = confirm_run
         self.floor = floor
         self.resolution = resolution
         side = round(20 / resolution)
@@ -211,6 +213,8 @@ class Mapper:
             RecursionError,
         ) as error:
             logger.warning("discarding invalid %s: %s", key, error)
+            return None
+        if self.confirm_run is not None and generation is None:
             return None
         if stream in self.retired:
             return None
@@ -320,6 +324,17 @@ class Mapper:
             ):
                 self.candidate = None
             return None
+        # This runs on the mapper worker, outside Zenoh subscriber callbacks.
+        # A refused run must not affect the active map or its pending pair.
+        if candidate and self.confirm_run is not None:
+            try:
+                confirmed = self.confirm_run(candidate.stream, candidate.generation)
+            except OSError:
+                confirmed = False
+            if confirmed is not True:
+                self.drop_pending(candidate.stream)
+                self.candidate = None
+                return None
         if self.height_warning_active:
             logger.warning(
                 "Grid updates resumed: camera Z %.3f m within [%.3f, %.3f] m (floor %.3f m).",
@@ -427,18 +442,26 @@ def main():
     parser.add_argument("--floor-m", required=True, type=float)
     parser.add_argument("--resolution", type=float, choices=(0.1, 0.25), default=0.1)
     parser.add_argument("--connect")
+    parser.add_argument(
+        "--confirm-run",
+        action="store_true",
+        help="require the current publisher to confirm each new stream and generation",
+    )
     args = parser.parse_args()
     if not math.isfinite(args.floor_m):
         parser.error("floor must be finite")
-    with (
-        zenoh.open(config(args.connect)) as session,
-        subscribe(session, Mapper(args.floor_m, args.resolution)),
-    ):
-        print("listening", flush=True)
-        try:
-            threading.Event().wait()
-        except KeyboardInterrupt:
-            pass
+    with zenoh.open(config(args.connect)) as session:
+        confirm_run = None
+        if args.confirm_run:
+            from infrastructure.zenoh.openvins_run import CurrentRun
+
+            confirm_run = CurrentRun(session)
+        with subscribe(session, Mapper(args.floor_m, args.resolution, confirm_run)):
+            print("listening", flush=True)
+            try:
+                threading.Event().wait()
+            except KeyboardInterrupt:
+                pass
 
 
 if __name__ == "__main__":
