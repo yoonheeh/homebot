@@ -14,7 +14,6 @@ dependencies = [
     "torch>=2.11.0",
     "torchaudio>=2.11.0",
     "torchvision>=0.26.0",
-    "zmq>=0.0.0",
 ]
 
 [[tool.uv.index]]
