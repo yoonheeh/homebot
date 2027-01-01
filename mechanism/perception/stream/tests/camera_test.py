@@ -1,7 +1,8 @@
 """Separate local producers and consumers. No camera, board or motors."""
 
+from collections import deque
 import csv
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
@@ -82,8 +83,9 @@ def line(p):
 
 
 @contextmanager
-def publisher(crash=False):
-    with child(PEER, KEYS["rgb_key"], KEYS["depth_key"]) as p:
+def publisher(crash=False, trace=None):
+    args = [trace.path] if trace else []
+    with child(PEER, KEYS["rgb_key"], KEYS["depth_key"], *args) as p:
         assert line(p) == b"ready"
 
         def send(stream, data):
@@ -192,21 +194,42 @@ def latest(stream):
 class Consumers:
     """Exercise both routes and both diagnostic loops against one publisher."""
 
-    def __init__(self):
+    def __init__(self, trace=None):
+        self.trace = trace
+        if trace:
+            trace.group += 1
+            self.group = trace.group
         self.views = {s: viewer(s) for s in STREAMS}
         self.readers = [view.frames for view in self.views.values()]
         self.cancel = threading.Event()
+        self.stop_started = None
+        self.pending = {}
+        self.runs = {}
+        if trace:
+            trace.active = self
 
         def diagnostic_reader(*args):
             reader = camera.Frames(*args)
             self.readers.append(reader)
             return reader
 
+        def diagnose(key, stream, config, stop):
+            if not trace:
+                return diagnostics.run_diagnostics(key, stream, config, stop)
+            trace.event(self.group, stream, "started")
+            try:
+                result = diagnostics.run_diagnostics(key, stream, config, stop)
+            except Exception as exc:
+                trace.event(self.group, stream, type(exc).__name__[:48])
+                raise
+            trace.event(self.group, stream, result)
+            return result
+
         self.pending = {s: pool.submit(next, v, None) for s, v in self.views.items()}
         with patch.object(diagnostics, "Frames", diagnostic_reader):
             self.runs = {
                 s: pool.submit(
-                    diagnostics.run_diagnostics,
+                    diagnose,
                     KEYS[s + "_key"],
                     s,
                     camera.CONFIG[s],
@@ -234,28 +257,180 @@ class Consumers:
         )
         assert not any(f.done() for f in [*self.pending.values(), *self.runs.values()])
 
-    def close(self, completed=False):
-        start = time.monotonic()
+    def stop_readers(self):
+        self.stop_started = time.monotonic()
+        if self.trace:
+            self.trace.event(self.group, "cancel", "requested")
         self.cancel.set()
         for view in self.views.values():
             view.close()
+
+    def finish_after_failure(self):
+        # Never start a fresh timeout if close() already requested cancellation.
+        if self.stop_started is None:
+            self.stop_readers()
+        remaining = max(0, 1 - (time.monotonic() - self.stop_started))
+        _, pending = wait([*self.pending.values(), *self.runs.values()], remaining)
+        for stream, future in self.pending.items():
+            if future.done() and not future.cancelled():
+                error = future.exception()
+                if error is not None:
+                    self.trace.event(
+                        self.group, stream + "-view", type(error).__name__[:48]
+                    )
+        self.trace.event(self.group, "cleanup", f"pending={len(pending)}")
+
+    def close(self, completed=False):
+        self.stop_readers()
         for future in self.pending.values():
             future.result(1)
         for future in self.runs.values():
             assert future.result(1) == completed
-        elapsed = time.monotonic() - start
+        elapsed = time.monotonic() - self.stop_started
+        if self.trace:
+            self.trace.event(self.group, "shutdown", "finished")
         print("consumer stop", elapsed)
         assert elapsed <= 1
         assert all(r.session is None and r.sub is None for r in self.readers)
 
 
+def timestamp():
+    return time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+
+
+class LifecycleTrace:
+    """Metadata only. A successful send does not establish delivery."""
+
+    def __init__(self, path):
+        self.path = path
+        self.active = None
+        self.stage = "startup"
+        self.group = 0
+        self.events = deque(maxlen=24)
+        # Two prime markers per route, then at most 90 paced sends per reader.
+        self.reads = deque(maxlen=4 * (2 + 90))
+        self.gaps = deque(maxlen=90)
+
+    def event(self, group, source, result):
+        self.events.append((timestamp(), group, source, result))
+
+    def report(self, publisher_first, crash, error):
+        first = "publisher" if publisher_first else "consumers"
+        shutdown = "kill" if crash else "orderly"
+        lines = [
+            f"Camera lifecycle failed: {type(error).__name__[:48]} stage={self.stage}",
+            f"Planned case: first={first} publisher shutdown={shutdown} then restart",
+            "CLOCK_MONOTONIC ns. Group 1 = initial, group 2 = replacement.",
+            "Unlisted events not observed. Started without verdict = pending.",
+            "time group diagnostic-or-action result",
+        ]
+        lines.extend(" ".join(map(str, row)) for row in self.events.copy())
+        lines.append("Missing ticks between returns (stream role generation IDs):")
+        lines.extend(self.gaps.copy() or ["none observed"])
+        lines.append("Publisher: stream tick scheduled start end ok (-1 = prime)")
+        try:
+            with open(self.path, encoding="ascii") as log:
+                lines.append(log.read(8192).rstrip() or "no completed sends recorded")
+        except OSError:
+            lines.append("publisher metadata unavailable")
+        lines.append("Reader: group stream role generation tick dequeue return")
+        lines.extend(" ".join(map(str, row)) for row in self.reads.copy())
+        # Leave space for the terminating newline even if a future fixture grows.
+        print("\n".join(lines).encode("ascii", "replace")[:32767].decode(), flush=True)
+
+
 def lifecycle(publisher_first, crash):
+    with tempfile.NamedTemporaryFile() as log:
+        trace = LifecycleTrace(log.name)
+        try:
+            run_lifecycle(publisher_first, crash, trace)
+        except Exception as exc:
+            trace.event(trace.group, "failure", type(exc).__name__[:48])
+            if trace.active:
+                try:
+                    trace.active.finish_after_failure()
+                except Exception as cleanup_error:
+                    trace.event(
+                        trace.group, "cleanup", type(cleanup_error).__name__[:48]
+                    )
+            trace.report(publisher_first, crash, exc)
+            raise
+        finally:
+            trace.active = None
+
+
+def run_lifecycle(publisher_first, crash, trace):
     observed = {}
     original = camera.Frames.recv
+    open_session = zenoh.open
+    local = threading.local()
+    frames = {}
+    last = {}
+    paced = {}
+
+    class Subscription:
+        def __init__(self, sub):
+            self.sub = sub
+
+        def try_recv(self):
+            sample = self.sub.try_recv()
+            if sample is not None:
+                local.dequeue = timestamp()
+            return sample
+
+    class Session:
+        def __init__(self, config):
+            self.session = open_session(config)
+
+        def __getattr__(self, name):
+            return getattr(self.session, name)
+
+        def declare_subscriber(self, *args):
+            return Subscription(self.session.declare_subscriber(*args))
 
     def capture(reader, timeout=None):
-        data = original(reader, timeout)
-        observed[reader.key, timeout] = data
+        stream = "rgb" if reader.key == RGB else "depth"
+        role = "view" if timeout is None else "diagnostic"
+        try:
+            data = original(reader, timeout)
+        except (InterruptedError, TimeoutError) as exc:
+            trace.event(trace.group, stream + "-" + role, type(exc).__name__)
+            raise
+        generation = reader.generation
+        tick = data[-1] ^ frames[stream][-1] if frames and data else -1
+
+        def reject(reason):
+            trace.reads.append(
+                (trace.group, stream, role, generation, tick, local.dequeue, "rejected")
+            )
+            trace.event(trace.group, stream + "-" + role, reason)
+            raise AssertionError(reason)
+
+        if frames:
+            step = 2 if stream == "rgb" else 3
+            if tick not in range(0, 108, step):
+                reject("Invalid paced tick")
+            expected = frames[stream]
+            tagged = expected[:-2] + bytes(byte ^ tick for byte in expected[-2:])
+            if data != tagged:
+                reject("Invalid paced frame")
+            identity = (reader, generation)
+            previous = last.get(identity)
+            if previous is not None:
+                if tick <= previous:
+                    reject("Non-increasing tick")
+                skipped = range(previous + step, tick, step)
+                if skipped:
+                    ids = ",".join(map(str, skipped))
+                    trace.gaps.append(f"{stream} {role} {generation} {ids}")
+            last[identity] = tick
+            # A diagnostic may still be receiving when the main thread checks it.
+            paced[reader.key, timeout] = (data, tagged)
+        else:
+            observed[reader.key, timeout] = data
+        trace.reads.append(
+            (trace.group, stream, role, generation, tick, local.dequeue, timestamp())
+        )
         return data
 
     def prime(send, group, marker):
@@ -272,31 +447,44 @@ def lifecycle(publisher_first, crash):
             until(lambda: None, ready)
             verify_part(group.pending[stream].result(1), stream, marker)
 
-    with patch.object(camera.Frames, "recv", capture):
+    with (
+        patch.object(camera.Frames, "recv", capture),
+        patch.object(zenoh, "open", Session),
+    ):
         if not publisher_first:
-            group = Consumers()
+            group = Consumers(trace)
             group.waiting(False)
             assert not observed
-        with publisher(crash) as send:
+        with publisher(crash, trace) as send:
             if publisher_first:
-                group = Consumers()
+                group = Consumers(trace)
+            trace.stage = "initial prime"
             prime(send, group, 48)
             # Cancel and replace all four consumers with the same live publisher.
+            trace.stage = "consumer replacement"
             group.close()
             observed.clear()
-            group = Consumers()
+            group = Consumers(trace)
             prime(send, group, 80)
+            trace.event(group.group, "replacement", "primed")
+            trace.stage = "publisher loss"
         group.pending = {s: pool.submit(next, v, None) for s, v in group.views.items()}
         group.waiting(False)
-        with publisher() as send:
+        trace.stage = "publisher restart"
+        with publisher(trace=trace) as send:
             group.waiting(True)
+            trace.event(group.group, "publisher", "reconnected")
             # Pace each stream independently for a full three-second diagnostic run.
             frames = {s: frame(s, 176) for s in STREAMS}
+            trace.stage = "paced delivery after restart"
             send("paced", frames["rgb"] + frames["depth"])
             for stream in STREAMS:
                 verify_part(group.pending[stream].result(1), stream, 176)
                 for t in (None, 2):
-                    assert observed[KEYS[stream + "_key"], t] == frames[stream]
+                    key = KEYS[stream + "_key"]
+                    actual, expected = paced[key, t]
+                    assert actual == expected
+            trace.stage = "diagnostic completion and shutdown after restart"
             group.close(completed=True)
 
 
