@@ -42,8 +42,13 @@ already cached by uv. Omit `--offline` on a connected machine for initial setup.
 uv run --offline --no-project --python 3.12 --with eclipse-zenoh==1.10.2 --with numpy --with rerun-sdk==0.47.0 --with datafusion==54.1.0 --with psutil python scripts/check_mapping_replay.py
 ```
 
-The check launches `manual_mapping.py replay --trail --save-rrd` with a
-temporary recording path. It uses only synthetic data and loopback sockets.
+The check launches `manual_mapping.py replay --trail --inject-delayed --save-rrd`
+with a temporary recording path. It uses only synthetic data and loopback sockets.
+Pose and depth share a run number (`generation`) of 1, then 2. During run 2,
+the check sends late pose, depth and grid messages from run 1 and from an
+unseen ID with the same older number. The viewer must reset exactly once,
+keep moving forward and keep growing the second map. Normal replay omits
+the delayed messages.
 After about 25 seconds it reads the recording through a temporary local
 Rerun server. Both runs must show movement, a turn, a growing path and a
 growing 2D map. Pose, depth and grid must go stale. The second run must
@@ -53,6 +58,19 @@ the recording on exit. Use the [viewer checks](../apps/pose_viewer/README.md)
 to test the renderer separately.
 
 ## Supervised live run
+
+Update the Firefly producer, desktop mapper and viewer together. Build
+`live` from the same revision as `third_party/open_vins/pose_stream.py`
+so the publisher reads the matching estimator output. Keep `oak_live.py`,
+`metric_depth.py` and the shared OAK capture modules from that checkout.
+On desktop use the corresponding `mapping/live.py` and `apps/pose_viewer/`.
+
+Use one Firefly publisher and keep its state directory across restarts.
+The producer increments `$XDG_STATE_HOME/homebot/openvins-generation`
+(default `~/.local/state/homebot/openvins-generation`) for each run.
+Pose and depth share the number and the mapper copies it into each grid.
+Older messages cannot replace a newer run. Legacy replay fixtures without
+a number remain usable on their own.
 
 1. Obtain explicit approval and exclusive use of the Firefly and OAK before
    deployment. Follow [OpenVINS setup](../third_party/open_vins/README.md#live-stereo-and-imu-on-firefly)

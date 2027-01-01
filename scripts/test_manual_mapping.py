@@ -122,7 +122,7 @@ class ReplayTest(unittest.TestCase):
             p = json.loads(pose)
             header, body = depth.split(b"\n", 1)
             d = json.loads(header)
-            for key in ("stream_id", "device_s", "seq"):
+            for key in ("stream_id", "device_s", "seq", "generation"):
                 self.assertEqual(p[key], d[key])
             self.assertEqual(len(body), d["width"] * d["height"] * 4)
             path = sessions.setdefault(p["stream_id"], [])
@@ -130,9 +130,50 @@ class ReplayTest(unittest.TestCase):
             path.append(p)
         self.assertEqual(len(sessions), 2)
         self.assertGreater(max(delays), 0.5)
-        for path in sessions.values():
+        for generation, path in enumerate(sessions.values(), 1):
+            self.assertEqual(len(path), 100)
+            self.assertTrue(
+                all(
+                    type(p["generation"]) is int and p["generation"] == generation
+                    for p in path
+                )
+            )
             self.assertGreater(path[-1]["position_m"][0], path[0]["position_m"][0])
             self.assertGreater(path[-1]["q_global_to_imu_jpl_xyzw"][2], 0)
+
+    def test_delayed_pairs(self):
+        messages = []
+        mapping_replay.replay(
+            lambda key, data: messages.append((key, data)),
+            lambda _: None,
+            inject_delayed=True,
+        )
+        poses = [
+            json.loads(raw)
+            for key, raw in messages
+            if key == "homebot/openvins/pose/v1"
+        ]
+        depths = [raw for key, raw in messages if key == "homebot/openvins/depth/v1"]
+        grids = [raw for key, raw in messages if key == "homebot/openvins/grid/v1"]
+        for pose, raw in zip(poses, depths, strict=True):
+            depth = json.loads(raw.split(b"\n", 1)[0])
+            for key in ("stream_id", "generation", "seq", "device_s"):
+                self.assertEqual(pose[key], depth[key])
+        current = poses[100]["stream_id"]
+        delayed = [p for p in poses[100:] if p["generation"] == 1]
+        self.assertEqual(len(delayed), 2)
+        for pose, raw in zip(delayed, grids, strict=True):
+            header, body = raw.split(b"\n", 1)
+            grid = json.loads(header)
+            self.assertEqual(len(body), grid["width"] * grid["height"])
+            for key in ("stream_id", "generation", "seq", "device_s"):
+                self.assertEqual(pose[key], grid[key])
+        self.assertEqual(delayed[0]["stream_id"], poses[0]["stream_id"])
+        self.assertNotIn(delayed[1]["stream_id"], (current, poses[0]["stream_id"]))
+        self.assertEqual(
+            [p["seq"] for p in poses if p["stream_id"] == current], list(range(100))
+        )
+        self.assertEqual(poses[-1]["stream_id"], current)
 
     def test_commands(self):
         with patch.object(manual_mapping, "supervise", return_value=0) as run:
@@ -149,6 +190,13 @@ class ReplayTest(unittest.TestCase):
             )
             self.assertEqual(commands[1][-4:-2], ["--rerun", "--depth"])
             self.assertNotIn("--trail", commands[1])
+            self.assertNotIn("--inject-delayed", commands[2])
+            with patch.object(manual_mapping, "local_router"):
+                manual_mapping.main(["replay", "--inject-delayed"])
+            self.assertEqual(
+                ["--inject-delayed" in cmd for cmd in run.call_args.args[0]],
+                [False, False, True],
+            )
             manual_mapping.main(["desktop", "--floor-m", "-0.4", "--matplotlib"])
             self.assertNotIn("--rerun", run.call_args.args[0][1])
             self.assertEqual(run.call_args.args[0][0][-1], "-0.4")

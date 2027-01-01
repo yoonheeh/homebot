@@ -25,6 +25,7 @@ def record(path):
         str(launcher),
         "replay",
         "--trail",
+        "--inject-delayed",
         "--save-rrd",
         str(path),
     ]
@@ -88,6 +89,10 @@ def check_run(rows, run):
     positions = samples("/local/position:Points3D:positions")
     start, end = positions[0][0], positions[-1][0]
     require(
+        all(a[0][0] <= b[0][0] for a, b in zip(positions, positions[1:])),
+        f"Run {run}: pose moved backwards",
+    )
+    require(
         math.dist(start, [0, 0, 0.4]) < 0.2 and math.dist(end, [2.97, 0, 0.4]) < 0.2,
         f"Run {run}: unexpected motion {start} to {end}",
     )
@@ -107,20 +112,25 @@ def check_run(rows, run):
     # Count rendered free and occupied cells, ignoring the unknown border.
     images = samples("/map/cells:Image:buffer")
     counts = []
-    for image in (images[0], images[-1]):
+    for image in images:
         pixels = np.asarray(image[0], dtype=np.uint8).reshape(-1, 3)
-
+        require(len(pixels) > 6, "Viewer displayed a delayed grid")
         counts.append(int(np.any(pixels != pixels[0], axis=1).sum()))
+    if run == 1:
+        require(
+            counts[-1] > 650 and all(a <= b for a, b in zip(counts, counts[1:])),
+            "Delayed pair interrupted growth of the second map",
+        )
     # The mapper needs two consecutive hits before marking a wall occupied.
     require(
         np.unique(pixels, axis=0).shape[0] == 3, f"Run {run}: missing final map class"
     )
     require(
-        100 < counts[0] < 350 and counts[1] > 2 * counts[0],
+        100 < counts[0] < 350 and counts[-1] > 2 * counts[0],
         f"Run {run}: known cells {counts}",
     )
     print(
-        f"Run {run}: {counts[0]} -> {counts[1]} known cells, X {start[0]:.2f} -> {end[0]:.2f} m, heading {angles[-1]:.1f}°, stale"
+        f"Run {run}: {counts[0]} -> {counts[-1]} known cells, X {start[0]:.2f} -> {end[0]:.2f} m, heading {angles[-1]:.1f}°, stale"
     )
 
 
@@ -128,6 +138,13 @@ def check(rows):
     # The viewer logs the new map before its reset status. Split at the last
     # stale frame of the first run so the first new map stays in run two.
     statuses = rows["/status:TextDocument:text"].to_pylist()
+    resets = [
+        int(text[0].splitlines()[0].split("resets ")[1]) for text in statuses if text
+    ]
+    require(
+        resets == sorted(resets) and set(resets) == {0, 1},
+        "Expected exactly one restart",
+    )
     stale = [
         i
         for i, value in enumerate(statuses)

@@ -8,9 +8,15 @@ import time
 import uuid
 
 
-def frame(stream, seq):
+def frame(stream, seq, generation=1):
     angle = seq * 0.004
-    common = dict(version=1, stream_id=stream, seq=seq, device_s=1.0 + seq / 10)
+    common = dict(
+        version=1,
+        stream_id=stream,
+        generation=generation,
+        seq=seq,
+        device_s=1.0 + seq / 10,
+    )
     pose = dict(
         common,
         source="replay",
@@ -39,14 +45,33 @@ def frame(stream, seq):
     return pose, json.dumps(depth, separators=(",", ":")).encode() + b"\n" + body
 
 
-def replay(put, sleep):
-    for _ in range(2):
-        stream = uuid.uuid4().hex
+def replay(put, sleep, *, inject_delayed=False):
+    def send(stream, seq, generation):
+        pose, depth = frame(stream, seq, generation)
+        put("homebot/openvins/pose/v1", json.dumps(pose).encode())
+        put("homebot/openvins/depth/v1", depth)
+        return pose
+
+    first = uuid.uuid4().hex
+    for generation, stream in enumerate((first, uuid.uuid4().hex), 1):
         for seq in range(100):
-            pose, depth = frame(stream, seq)
-            put("homebot/openvins/pose/v1", json.dumps(pose).encode())
-            put("homebot/openvins/depth/v1", depth)
+            send(stream, seq, generation)
             sleep(0.1)
+            if inject_delayed and generation == 2 and seq in (30, 60):
+                # A retired ID alone would only test the viewer's ID cache.
+                old = first if seq == 30 else uuid.uuid4().hex
+                pose = send(old, 5, 1)
+                # A tiny old grid makes an accidental replacement visible in readback.
+                header = {
+                    key: pose[key]
+                    for key in ("version", "stream_id", "generation", "seq", "device_s")
+                }
+                header.update(width=3, height=2, resolution_m=0.1, origin_xy_m=[0, 0])
+                put(
+                    "homebot/openvins/grid/v1",
+                    json.dumps(header).encode() + b"\n\x00\x01\x02\x00\x01\x02",
+                )
+                sleep(0.15)
         sleep(2)
 
 
@@ -55,7 +80,9 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--connect", required=True)
-    endpoint = parser.parse_args().connect
+    parser.add_argument("--inject-delayed", action="store_true")
+    args = parser.parse_args()
+    endpoint = args.connect
     if (
         not endpoint.startswith("tcp/127.0.0.1:")
         or not endpoint.split(":")[1].isdecimal()
@@ -76,4 +103,4 @@ if __name__ == "__main__":
             if time.monotonic() >= deadline:
                 raise SystemExit("Timed out waiting for the mapper and viewer")
             time.sleep(0.05)
-        replay(session.put, time.sleep)
+        replay(session.put, time.sleep, inject_delayed=args.inject_delayed)

@@ -91,7 +91,14 @@ def main(argv=None):
     parser.add_argument(
         "--trail", action="store_true", help="Show pose history in Rerun"
     )
+    parser.add_argument(
+        "--inject-delayed",
+        action="store_true",
+        help="Test replay with late pose and depth pairs",
+    )
     args = parser.parse_args(argv)
+    if args.inject_delayed and args.mode != "replay":
+        parser.error("--inject-delayed requires replay")
     calibration = []
     if args.calibration is not None:
         if args.mode == "replay":
@@ -151,6 +158,8 @@ def main(argv=None):
             commands[1].extend(["--save-rrd", str(args.save_rrd.absolute())])
     if args.mode == "replay":
         commands.append([sys.executable, "scripts/mapping_replay.py"])
+        if args.inject_delayed:
+            commands[-1].append("--inject-delayed")
         # Zenoh does not expose the selected port when listening on port zero.
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
