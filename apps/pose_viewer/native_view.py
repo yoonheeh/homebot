@@ -81,7 +81,16 @@ class NativeView:
         layout = rrb.Blueprint(
             rrb.Horizontal(
                 rrb.Vertical(
-                    rrb.Spatial3DView(origin="/local", name="OpenVINS local (m)"),
+                    rrb.Spatial3DView(
+                        origin="/local",
+                        name="OpenVINS pose (m)",
+                        contents=["+ /local/**", "- /local/grid"],
+                        eye_controls=rrb.EyeControls3D(
+                            position=[2, -3, 2],
+                            look_target=[0, 0, 0],
+                            eye_up=[0, 0, 1],
+                        ),
+                    ),
                     rrb.Spatial2DView(origin="/map", name="Top down · +X right, +Y up"),
                 ),
                 rrb.Vertical(*side, row_shares=[3, 5, 3] if depth else None),
@@ -94,6 +103,16 @@ class NativeView:
         else:
             rr.spawn(default_blueprint=layout)
         rr.log("local", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
+        rr.log(
+            "local/axes",
+            rr.Arrows3D(
+                vectors=0.5 * np.eye(3),
+                colors=[[158, 92, 92], [92, 158, 92], [92, 110, 158]],
+                labels=["Local X", "Local Y", "Local Z"],
+                radii=0.005,
+            ),
+            static=True,
+        )
         if depth:
             rr.log("camera", rr.ViewCoordinates.RDF, static=True)
 

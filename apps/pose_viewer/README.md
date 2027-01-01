@@ -64,7 +64,11 @@ uv run --no-project --python 3.12 --with rerun-sdk==0.47.0 --with eclipse-zenoh=
 
 Omit `--depth` to skip the camera panels. Use the same `--connect` and measured `--mount` options as above. Press Ctrl-C in the terminal to stop the subscriber.
 
-The 3D view draws the grid on local Z = 0 as a reference plane. By default it shows only the latest estimated pose, without smoothing. The IMU marker has 35 cm axes (+X red, +Y green, +Z blue) rotated by the full OpenVINS quaternion. With `--mount`, the measured origin and forward direction determine only the chassis +X axis. Add `--trail` to include the XYZ trajectory in metres.
+The 3D pose view starts above and to one side of the local origin. The muted 50 cm arrows mark the fixed local axes. The occupancy grid stays in the top-down panel so it cannot hide the pose above or below local Z = 0. Recordings still include the mesh at `/local/grid`.
+
+Drag to orbit and scroll to zoom. Double-click empty space in the 3D view to reframe the scene. Use Reset blueprint to restore the supplied layout and starting angle if Rerun remembers an older view.
+
+By default it shows only the latest estimated pose, without smoothing. The IMU marker has 35 cm axes (+X red, +Y green, +Z blue) rotated by the full OpenVINS quaternion. With `--mount`, the measured origin and forward direction determine only the chassis +X axis. Add `--trail` to include the XYZ trajectory in metres.
 
 The separate top-down panel shows local +X to the right and +Y up. It labels the current position with the grid freshness and cell size. A stale grid turns the marker orange. The arrow shows the horizontal projection of +X and disappears when it is vertical. The plane does not measure floor height. For large grids the texture includes two cells of padding around known cells where available. The status panel reports initialization, heading, reset count and independent receipt ages.
 

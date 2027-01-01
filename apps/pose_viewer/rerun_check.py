@@ -48,9 +48,19 @@ def check(path, current_only=False, calibrated=False):
         np.testing.assert_allclose(points[-1], [5 / 3, 0, 5])
         assert "Depth input: 3 × 2 pixels" in view.status
         assert "Uninitialized" in view.status
-        s.receive(0.2, message(2))
-        s.receive(0.3, message(3, q_global_to_imu_jpl_xyzw=[0, 0, 2**-0.5, 2**-0.5]))
+        s.receive(0.2, message(2, position_m=[0.2, 0, 0.25]))
+        view.update(s, 0.2)
+        assert s.trail.current.z == 0.25
+        s.receive(
+            0.3,
+            message(
+                3,
+                position_m=[0.3, 0, -0.332],
+                q_global_to_imu_jpl_xyzw=[0, 0, 2**-0.5, 2**-0.5],
+            ),
+        )
         view.update(s, 0.3)
+        assert s.grid is not None and s.trail.current.z == -0.332
         assert "STALE" not in view.status
         if calibrated:
             assert "IMU origin" in view.status and "CAM_B +Z" in view.status
