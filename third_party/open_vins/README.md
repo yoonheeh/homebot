@@ -225,8 +225,9 @@ and cumulative IMU count against the recorded streams.
 
 ## Live stereo and IMU on Firefly
 
-See [OpenVINS poses over Zenoh](POSES.md) for optional live publishing,
-CSV replay, a subscriber and the chassis transform.
+Use [POSES.md](POSES.md) to publish poses and depth over Zenoh or to
+read them in a viewer or mapper. It explains the message fields, coordinate
+frames and how to match depth to a pose.
 
 Build the ROS-free estimator and exercise its input reader on the host.
 
@@ -246,6 +247,30 @@ into the same temporary directory on the board. From there run
 
 For IMU alignment and profile generation, follow the
 [OAK-D calibration guide](../../infrastructure/tools/calibration/oakd/README.md).
+
+The guide saves the output of `rotation.py` as `rotation.json` because
+it estimates only the rotation between the IMU and the cameras. The file
+contains two complete 3×4 transforms. Each combines the estimated rotation
+with the factory translation. The saved gyro and accelerometer biases and
+time offset are zero, and the acceleration scales are one.
+
+Copy the JSON file to Firefly and pass its path to `--calibration`. Any
+filename works. For example, if you copied it next to `oak_live.py` and
+run the command from that directory, append `--calibration rotation.json`.
+Use a profile from this device. Startup prints the selected file, biases,
+scales, time offset and camera matrices. Invalid profiles stop the run.
+Omit the flag to restore device settings. Nothing writes to EEPROM.
+
+The two `T_cam_imu` matrices map IMU coordinates to cameras B and C in
+metres. They replace both OpenVINS transforms and determine the stereo
+baseline and rectified depth transform. A bias-only profile without those
+matrices retains device geometry. Intrinsics and distortion come from the
+device. As in offline replay, capture subtracts gyro and acceleration
+biases in rad/s and m/s², scales acceleration, and subtracts
+`imu_minus_camera_s` from IMU times. Both outputs keep left mid-exposure
+times and omit pairs outside strict corrected IMU coverage. This can
+delay frames or clip either end. Surveyed trials are still needed to
+measure physical accuracy.
 
 Use a new output filename for each run. The executable overwrites the CSV.
 Keep the camera still facing a textured scene until the first pose appears.
@@ -274,7 +299,9 @@ cannot share it with the manual control streamer. It sends no motor commands.
   and global-to-IMU JPL quaternions in xyzw order. OpenVINS can initialize
   at rest and advance the state using zero-velocity updates. The final
   `initialized` column reports `VioManager::initialized()`, which requires
-  the first full visual update. Stationary poses alone cannot prove tracking
+  the first full visual update. Check stderr for the elapsed device seconds
+  from the first image to each milestone. Visual readiness alone does not
+  prove a feature correction occurred. Stationary poses alone cannot prove tracking
   during motion. Fewer than two fresh poses causes a nonzero exit.
 - Rates use the first and last received timestamps. Missing sequence
   numbers measure losses between received samples, including possible

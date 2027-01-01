@@ -1,108 +1,86 @@
-import zmq
+from camera import CONFIG, Frames
 import cv2
 import numpy as np
-from flask import Flask, Response
+import select
+import socket
+from flask import Flask, Response, has_request_context, request
 
 app = Flask(__name__)
 
-FRAME_WIDTH = 640
-FRAME_HEIGHT = 400
+
+class Viewer:
+    def __init__(self, stream, convert):
+        self.frames = Frames(CONFIG["pipeline"][stream + "_key"])
+        self.convert = convert
+        self.client = (
+            request.environ.get("werkzeug.socket") if has_request_context() else None
+        )
+
+    def __iter__(self):
+        return self
+
+    def disconnected(self):
+        # Werkzeug cannot observe a failed write when frames are absent or
+        # rejected by the decoder. Peek without consuming any HTTP data.
+        if self.client is None:
+            return False
+        try:
+            readable, _, _ = select.select([self.client], [], [], 0)
+            return bool(readable) and not self.client.recv(1, socket.MSG_PEEK)
+        except (OSError, ValueError):
+            return True
+
+    def __next__(self):
+        while True:
+            if self.disconnected():
+                self.close()
+                raise StopIteration
+            try:
+                data = self.frames.recv(timeout=0.15 if self.client else None)
+            except TimeoutError:
+                continue
+            except InterruptedError:
+                raise StopIteration from None
+            image = self.convert(data)
+            if image is None:
+                continue
+            success, encoded = cv2.imencode(
+                ".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 70]
+            )
+            if success:
+                return (
+                    b"--frame\r\nContent-Type: image/jpeg\r\n\r\n"
+                    + encoded.tobytes()
+                    + b"\r\n"
+                )
+
+    def close(self):
+        self.frames.close()
+
+
+def rgb_image(data):
+    if len(data) != 640 * 400 * 3 // 2:
+        return None
+    nv12 = np.frombuffer(data, dtype=np.uint8).reshape((600, 640))
+    return cv2.cvtColor(nv12, cv2.COLOR_YUV2BGR_NV12)
+
+
+def depth_image(data):
+    if len(data) != 640 * 480 * 2:
+        return None
+    depth = np.frombuffer(data, dtype=np.uint16).reshape((480, 640))
+    normalized = cv2.normalize(depth, None, 0, 255, cv2.NORM_MINMAX, dtype=cv2.CV_8U)
+    colorized = cv2.applyColorMap(normalized, cv2.COLORMAP_JET)
+    colorized[depth == 0] = [0, 0, 0]
+    return colorized
 
 
 def stream_rgb():
-    """Generator for the raw BGR stream"""
-    context = zmq.Context()
-    subscriber = context.socket(zmq.SUB)
-    subscriber.setsockopt(zmq.LINGER, 0)
-    subscriber.connect("ipc:///tmp/oakd_rgb_stream.ipc")
-    subscriber.setsockopt_string(zmq.SUBSCRIBE, "")
-    subscriber.setsockopt(zmq.CONFLATE, 1)
-
-    width = 640
-    height = 400
-
-    try:
-        while True:
-            frame_bytes = subscriber.recv()
-            if len(frame_bytes) != int(width * height * 1.5):
-                print(f"Skipping bad frame: {len(frame_bytes)} bytes")
-                continue
-
-            flat_array = np.frombuffer(frame_bytes, dtype=np.uint8)
-
-            # To decode NV12, OpenCV requires the matrix height to be exactly H * 1.5
-            nv12_matrix = flat_array.reshape((int(height * 1.5), width))
-
-            # Hardware accelerated YUV to BGR conversion
-            bgr_frame = cv2.cvtColor(nv12_matrix, cv2.COLOR_YUV2BGR_NV12)
-
-            success, encoded_image = cv2.imencode(
-                ".jpg", bgr_frame, [cv2.IMWRITE_JPEG_QUALITY, 70]
-            )
-            if not success:
-                continue
-
-            yield (
-                b"--frame\r\n"
-                b"Content-Type: image/jpeg\r\n\r\n" + encoded_image.tobytes() + b"\r\n"
-            )
-    finally:
-        subscriber.close()
-        context.term()
+    return Viewer("rgb", rgb_image)
 
 
 def stream_depth():
-    """Generator for the raw 16-bit Depth stream"""
-    context = zmq.Context()
-    subscriber = context.socket(zmq.SUB)
-    subscriber.setsockopt(zmq.LINGER, 0)
-    subscriber.connect("ipc:///tmp/oakd_depth_stream.ipc")
-    subscriber.setsockopt_string(zmq.SUBSCRIBE, "")
-    subscriber.setsockopt(zmq.CONFLATE, 1)
-
-    width = 640
-    height = 480
-
-    try:
-        while True:
-            frame_bytes = subscriber.recv()
-
-            # Failsafe: only process if the byte count perfectly matches 16-bit 640x480
-            expected_bytes = width * height * 2
-            if len(frame_bytes) != expected_bytes:
-                print(
-                    f"[Depth] Skipping bad frame: {len(frame_bytes)} bytes (expected {expected_bytes})"
-                )
-                continue
-
-            # Load as 16-bit integers
-            flat_array = np.frombuffer(frame_bytes, dtype=np.uint16)
-
-            # Reshape using the math we deduced
-            depth_frame = flat_array.reshape((height, width))
-
-            # Normalize for human eyes (16-bit -> 8-bit) and apply thermal colors
-            normalized = cv2.normalize(
-                depth_frame, None, 0, 255, cv2.NORM_MINMAX, dtype=cv2.CV_8U
-            )
-            colorized = cv2.applyColorMap(normalized, cv2.COLORMAP_JET)
-
-            # Set missing depth values (0) to black
-            colorized[depth_frame == 0] = [0, 0, 0]
-
-            success, encoded_image = cv2.imencode(
-                ".jpg", colorized, [cv2.IMWRITE_JPEG_QUALITY, 70]
-            )
-            if not success:
-                continue
-
-            yield (
-                b"--frame\r\n"
-                b"Content-Type: image/jpeg\r\n\r\n" + encoded_image.tobytes() + b"\r\n"
-            )
-    finally:
-        subscriber.close()
-        context.term()
+    return Viewer("depth", depth_image)
 
 
 # --- Flask Routes ---

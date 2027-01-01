@@ -1,7 +1,7 @@
 {
     "pipeline": {
-        "rgb_ipc": "ipc:///tmp/oakd_rgb_stream.ipc",
-        "depth_ipc": "ipc:///tmp/oakd_depth_stream.ipc"
+        "rgb_key": "homebot/camera/rgb",
+        "depth_key": "homebot/camera/depth"
     },
     "rgb": {
         "fps": 15,

@@ -13,8 +13,6 @@ cc_binary(
         "//mechanism/common:telemetry_defs",
         "//mechanism/hal:hardware_impl_lib",
         "//mechanism/hal:hardware_interfaces",
-        "@cppzmq",
-        "@libzmq",
     ],
 )
 
@@ -30,8 +28,6 @@ cc_binary(
         "//mechanism/common:telemetry_queue_defs",
         "//mechanism/estimation:state_estimator_lib",
         "//mechanism/hal:data_reader_lib",
-        "@cppzmq",
-        "@libzmq",
     ],
 )
 
@@ -50,6 +46,7 @@ cc_binary(
         "-lm",
     ],
     deps = [
+        "//infrastructure/zenoh:session",
         "//mechanism/perception/stream:streamer_lib",
         "@nlohmann_json//:json",
     ],

@@ -289,3 +289,215 @@ uv run --no-project --with numpy --with scipy --with opencv-python-headless \
 
 See the [offline regression results](docs/evidence.md) for the measured
 elevation discrepancy and synthetic fixtures.
+
+## Record once and replay the original stereo and IMU samples
+
+For a camera-free check, run from the repository root in Bash. This synthetic
+fixture rolls in place in front of a textured plane. It tests data handling
+and estimator startup. It cannot establish real calibration, loop closure,
+driving accuracy, mount rigidity or Firefly performance.
+
+```sh
+umask 077
+work=$(mktemp -d)
+oak=infrastructure/tools/calibration/oakd
+offline() {
+  uv run --no-project --python 3.12 --with numpy --with opencv-python-headless python "$@"
+}
+offline "$oak/synthetic_dataset.py" "$work/run"
+offline "$oak/dataset.py" validate "$work/run"
+offline "$oak/dataset.py" export "$work/run" "$work/replay.bin"
+bazel build -c opt --lockfile_mode=off //third_party/open_vins:live
+bazel-bin/third_party/open_vins/live "$work/poses.csv" < "$work/replay.bin"
+```
+
+For supervised capture after a separate board reservation, append
+`--dataset "$run/original"` to **one** existing `calibration.py record` or
+[`oak_live.py`](../../../../third_party/open_vins/README.md#live-stereo-and-imu-on-firefly)
+command. For standalone live use, also copy `dataset.py` and `calibration.py`
+next to `capture.py`. Use a new private directory and keep the dataset,
+identifiers, logs and derived files local. The recorder starts no motor
+controller. Leave manual driving independent.
+
+Budget about 461 MB per minute for original images **in addition** to the
+usual outputs. Check free space for the planned duration, including temporary
+storage for export. The writer checks for 64 MiB free before starting and
+before each pair. It stops recording on storage failure or a full 128-event
+queue. Only a clean drain replaces the partial manifest with a complete one.
+Use the stop file for a normal live stop. Treat interrupted or incomplete
+directories as diagnostic data. Validation checks both SHA-256 digests,
+sequence and timestamp order, IMU coverage indices and output selections.
+Inspect `streams` for missing sequences and maximum gaps, `rejected_images`
+for pairing failures and `clipped_pairs` for missing corrected IMU coverage.
+
+### Reload a private recording from another worktree
+
+Keep each recording under `$XDG_DATA_HOME/homebot/datasets` (default
+`~/.local/share/homebot/datasets`). To use an existing library in the old
+location, set `HOMEBOT_DATASETS="$HOME/.local/state/homebot/datasets"`
+and export it before running the script.
+Each name must start with a letter or digit and may also include dots,
+underscores and hyphens. For example, to save an existing completed run,
+set `source_run` to the folder containing `dataset/manifest.json` and
+`dataset/samples`. Copy the whole run so its logs stay with it.
+
+```sh
+umask 077
+source_run=/path/to/completed/run
+library="${HOMEBOT_DATASETS:-${XDG_DATA_HOME:-$HOME/.local/share}/homebot/datasets}"
+mkdir -p "$library"
+mkdir "$library/first-loop" && cp -R "$source_run/." "$library/first-loop/"
+```
+
+From any checkout containing this script, run the following command.
+It builds OpenVINS with Bazel, uses uv to export the recording with its
+saved calibration, and replays it without a camera or robot. Export
+checks both dataset digests. Allow space for two temporary streams
+roughly the size of the original recording.
+
+```sh
+scripts/replay_oak_dataset.sh first-loop
+```
+
+Each invocation prints a new private directory under
+`$XDG_STATE_HOME/homebot/replays` (default `~/.local/state/homebot/replays`).
+Look there for `poses.csv` and
+`openvins.log`. The script removes the temporary binary on exit.
+An incomplete export or failed estimator run does not produce a final CSV.
+Keep the original poses for comparison. Different builds can produce
+different initialization times and pose estimates from the same inputs.
+Compare shared device timestamps and check the initialization flag before
+measuring position differences.
+
+Set `HOMEBOT_DATASETS` to use another library. Relative paths resolve from
+the repository root. Git ignores `/datasets/` there for local scratch copies.
+Keep recordings, device identifiers, profiles and replay output private.
+The library is shared by worktrees on this machine. Git cannot restore
+these files on another machine, so back them up separately.
+
+### Read version 1
+
+`manifest.json` describes the run, versions, settings, links and geometry.
+`original` holds device intrinsics, distortion and IMU-to-camera matrices
+in CAM_B/C order before the selected profile. Factory EEPROM bytes are hex
+when available (null on read failure). Active matrices include the selected
+profile. Translations are meters. Never assume the mount or profile is exact.
+
+`samples` contains newline-delimited JSON arrays. Each `pair` line is followed
+immediately by two 640×400 GRAY8 planes, left then right, before remapping.
+Use `dataset.events(root, dataset.validate(root))` and consume the iterator
+to the end to check the digest.
+
+- `pair` stores left device seconds and sequence, right device seconds and
+  sequence, cumulative IMU readings consumed and synchronized host seconds
+  for the left frame. Both exposure times use the middle of exposure.
+- `imu` stores accelerometer device seconds and sequence, gyro device seconds
+  and sequence, then raw gyro XYZ in rad/s and accelerometer XYZ in m/s².
+  The BMI270 capture requires matching device times.
+- `emit` identifies each OpenVINS input by exact left device seconds.
+  Join poses and motion by this value within a run. `depth` gives that
+  timestamp, busy/throttled/published status and the published sequence
+  when applicable. Publishing does not guarantee downstream receipt.
+
+Export remaps originals once and applies the recorded profile once. To
+replace it, export to another new file with `--profile other.json`. Compare
+the same run and sample digest, report lost coverage at each edge and use
+common timestamps for paired comparisons. Do not correct the export again.
+
+### Supervised loop protocol
+
+1. With the board reserved, measure free space, elapsed time, CPU, memory,
+   output bytes, sequence losses, skew rejects and depth skips on equal
+   short trials with recording off and on. Check mount movement before and
+   after each trial. Resolve unexplained losses before a longer drive.
+2. Mark start position and heading and an intermediate location. Record
+   independent measured positions and angles, reference frame, instrument
+   resolution, repeatability and mounting uncertainty. Hold still for at
+   least ten seconds at startup and finish. Revisit the intermediate mark
+   and return to the same start position and heading under supervision.
+3. Record device times at each hold. Compare position and wrapped heading
+   return errors before and after correction against the independent
+   measurements and their uncertainty. Score proposed matches against
+   marked revisits, including missed visits and false matches elsewhere.
+   A physical revisit alone does not establish a detected loop closure.
+
+## Compare two grid resolutions on identical inputs
+
+Run from the repository root in Bash with `mapping/live.py` (#106) and
+`scripts/check_mapping_replay.py` (#103) in the same checkout. The second
+file is only needed to verify the saved recordings. No viewer is required.
+
+```sh
+umask 077
+work=$(mktemp -d)
+bazel build --lockfile_mode=off -c opt //third_party/open_vins:live
+cp bazel-bin/third_party/open_vins/live "$work/live"
+compare_oak() {
+  PYTHONPATH="$PWD:$PWD/third_party/open_vins" uv run --no-project --python 3.12 \
+    --with numpy --with opencv-python-headless --with eclipse-zenoh==1.10.2 \
+    --with 'rerun-sdk[catalog]==0.47.0' --with psutil python -P "$@"
+}
+compare_oak -m infrastructure.tools.calibration.oakd.synthetic_dataset "$work/run"
+for size in 0.1 0.25; do
+  compare_oak third_party/open_vins/dataset_mapping.py \
+    "$work/run" "$work/map-$size" --live "$work/live" --floor-m -0.4 \
+    --resolution "$size" --rrd
+done
+```
+
+For an actual run substitute the validated directory and an independently
+measured floor height in OpenVINS coordinates. No camera, publisher or motor
+process is used. Omit `--rrd` and the Rerun dependency if you only need
+`poses.csv` and `metrics.json`. The mapper imports Zenoh even for local use.
+Allow temporary space for two replay streams during export.
+
+To verify both recordings, run this in the same shell. The reader starts a
+temporary loopback server. The CSV preserves the exact device seconds and
+initialization flag for each position. Use the Rerun `device_s` timeline
+to correlate positions, depth and grid images.
+
+```sh
+compare_oak - "$work/map-0.1" "$work/map-0.25" <<'PY'
+import json
+import sys
+from pathlib import Path
+from scripts.check_mapping_replay import read_recording
+
+for directory in sys.argv[1:]:
+    root = Path(directory)
+    summary = json.loads((root / "metrics.json").read_text())
+    rows = read_recording(root / "mapping.rrd")
+    for key, column in [
+        ("poses", "/position:Points3D:positions"),
+        ("depths", "/depth:DepthImage:buffer"),
+        ("grids", "/grid:Image:buffer"),
+    ]:
+        count = len(rows[column].drop_null())
+        assert count == summary[key] and count > 0, (key, count)
+        print(directory, key, count)
+PY
+```
+
+Check that `run` and `samples_sha256` agree before comparing the two reports.
+Count raw pairs, emitted frames, pose rows and initialized rows separately.
+Offline replay recomputes depth from the original images for every pose row,
+including rows before visual initialization. Only initialized poses enter
+the mapper. Live worker skips remain in the dataset for comparison.
+All startup delays start at the first left exposure. `first_pose_s` measures
+the delay to the first CSV row. `first_visual_ready_s` measures the delay
+to the first row with `initialized=1`. `init_s` retains this second meaning.
+Missing milestones are null. The first grid can arrive later still.
+After the first grid, stale time counts portions of gaps beyond 0.5 seconds
+through the final pair, in device time. Maximum consecutive position step
+and signed final minus initial Z use initialized poses. Elapsed wall time
+includes validation, export, OpenVINS, depth, mapping and optional recording.
+A run without grids reports missing coverage and exits unsuccessfully.
+
+On one synthetic roll, both resolutions produced 60 pose rows and depth images
+from 80 pairs. The first pose arrived after 1.00 s and the first visually
+initialized pose after 3.15 s. Only 17 rows were initialized, yielding 17 grids. The first
+3.15 of 3.95 seconds lacked grids, with zero later stale time. Maximum step
+was 0.238 mm and Z changed by −0.00098 mm. Host elapsed times were 2.20 s
+and 2.11 s respectively. Single runs cannot establish a speed advantage.
+This fixture does not translate or revisit a location. It cannot test
+return error, actual wheel motion, false loop matches or live latency.

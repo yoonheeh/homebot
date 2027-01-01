@@ -111,6 +111,8 @@ Choose one program per serial device. Both use `/dev/ttyACM0` by default and tak
 
 ### Deploying the host programs
 
+Use Bazel 9.4.0 and a Firefly account with SSH, SCP and access to the Pico serial device. Control publishes wheel values over Zenoh. The [camera and recording instructions](train/README.md#data-collection) cover RGB, depth and the optional Python viewer. Neither the programs nor the default Python environment needs ZeroMQ. Bazel still builds it for the [historical transport comparison](mechanism/common/ipc_benchmark/README.md) and its tests, including during wildcard builds. The pinned ARM64 toolchain archive contains Debian’s ZeroMQ package, which is excluded from the compiler inputs.
+
 After confirming board access and stopping previous readers, deploy both matching binaries from the same checkout. Each command copies one program to `~/homebot/bin` without starting it. Replace `user@host` with the configured SSH destination.
 
 ```sh
@@ -118,7 +120,7 @@ bazel run --config=arm64 //apps/manual_control:deploy_control -- user@host
 bazel run --config=arm64 //apps/manual_control:deploy_estimator -- user@host
 ```
 
-On Firefly, run `cd ~/homebot` so the estimator finds its default calibration file. Use `bin/run_estimator --port DEVICE [CALIBRATION_FILE]` with the actual device path and optional calibration file. The existing positional calibration argument still works. The estimator prints CSV rows with x, y, heading and pose age in milliseconds. Stop it with Ctrl+C before starting `bin/control --mode real --port DEVICE`.
+On Firefly, run `cd ~/homebot` so the estimator can read `data/robot_calibration.txt`. Deployment leaves calibration files in place. Use `bin/run_estimator --port DEVICE [CALIBRATION_FILE]` with the actual device path and optional calibration file. The existing positional calibration argument still works. The estimator prints CSV rows with x, y, heading and pose age in milliseconds. Stop it with Ctrl+C before starting `bin/control --mode real --port DEVICE`.
 
 The Pico starts disarmed. After 100 ms without a valid command it requests zero PWM and requires fresh arming. This provisional deadline excludes interrupt and output delays. Verify the [bench procedure](pico_firmware/README.md#verification) before relying on stopping behavior. Never automate the arming keys on restart.
 
@@ -204,7 +206,7 @@ To set up your local virtual environment and install all packages:
 curl -LsSf https://astral.sh/uv/install.sh | sh
 
 # Sync the virtual environment and install dependencies
-uv sync
+uv sync --locked
 </pre>
 
 ### Running Python Scripts
@@ -218,3 +220,7 @@ To run scripts inside the virtual environment:
 <pre>
 uv run python path/to/script.py
 </pre>
+
+## Live mapping
+
+[Replay a local map or run supervised Firefly capture](scripts/manual_mapping.md) with manual control in a separate terminal.
