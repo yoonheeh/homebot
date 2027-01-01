@@ -524,6 +524,33 @@ class LiveTest(unittest.TestCase):
             self.assertFalse(feed(m, [ordered_pair(7, B, 2)[::order][0]], 2))
             self.assertTrue(feed(m, ordered_pair(1, C, 3), 2.1))
 
+    def test_rejected_candidate_preserves_active_dense_evidence(self):
+        def wall(t, stream, generation, z=0.5):
+            return pair(
+                t,
+                stream,
+                pixels=(1,) * 5,
+                pose={"generation": generation, "position_m": [0.125, 0, z]},
+                depth={
+                    "generation": generation,
+                    "width": 1,
+                    "height": 5,
+                    "intrinsics": [10, 10, 0, 2],
+                },
+            )
+
+        m = live.Mapper(0)
+        self.assertFalse(feed(m, wall(1, A, 1))[0][1][0])
+        with self.assertNoLogs(live.logger, level="WARNING"):
+            self.assertFalse(feed(m, wall(1, B, 2, -1)))
+            self.assertTrue(feed(m, wall(2, A, 1))[0][1][0])
+        with self.assertLogs(live.logger, level="WARNING") as logs:
+            self.assertFalse(feed(m, wall(3, A, 1, -1)))
+            self.assertFalse(feed(m, wall(2, B, 2, -1)))
+            self.assertTrue(feed(m, wall(4, A, 1)))
+        self.assertIn("paused", logs.output[0])
+        self.assertIn("resumed", logs.output[1])
+
     def test_active_and_candidate_same_exposure(self):
         for order in (1, -1):
             m = live.Mapper(0)

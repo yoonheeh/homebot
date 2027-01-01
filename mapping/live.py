@@ -289,8 +289,11 @@ class Mapper:
         image = data["depth_m"][0]
         scan = image.shape[0] == 1
         low, high = self.floor + 0.05, self.floor + 1
+        # A rejected candidate cannot pause the active run or erase its
+        # observations. Before startup, report why no grid is available.
+        foreign = candidate is not None and self.stream is not None
         if not low <= center[2] <= high:
-            if now >= self.next_height_warning:
+            if not foreign and now >= self.next_height_warning:
                 logger.warning(
                     "Grid updates paused: camera Z %.3f m outside [%.3f, %.3f] m "
                     "(floor %.3f m). Check pose and floor height.",
@@ -310,7 +313,8 @@ class Mapper:
                 image, data["intrinsics"], center, rotation, self.resolution, self.floor
             )
         if not hits and not free:
-            self.previous.fill(0)
+            if not foreign:
+                self.previous.fill(0)
             if candidate and not any(
                 run == candidate.stream for run, _ in self.pending
             ):
