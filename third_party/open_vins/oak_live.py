@@ -50,11 +50,16 @@ if __name__ == "__main__":
         parser.error("Use separate files for poses and motion")
     command = ["./live", args.output]
     if args.zenoh:
+        import pose_stream
+
+        generation = pose_stream.next_generation()
         command = [
             sys.executable,
             str(Path(__file__).with_name("pose_stream.py")),
             "live",
             args.output,
+            "--generation",
+            str(generation),
         ]
         if args.connect:
             command.extend(["--connect", args.connect])
@@ -85,7 +90,9 @@ if __name__ == "__main__":
             capture = partial(capture, dataset=writer)
         inputs = (pipeline, process.stdin, args.seconds, motion, args.stop_file)
         if args.metric_depth:
-            metric_depth.capture_with_depth(capture, stream_id, args.connect, *inputs)
+            metric_depth.capture_with_depth(
+                capture, stream_id, args.connect, *inputs, generation=generation
+            )
         else:
             capture(*inputs)
     raise SystemExit(process.returncode)

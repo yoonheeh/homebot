@@ -2,14 +2,45 @@
 """Check the wire format and subscriber without installing Zenoh."""
 
 import json
+import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from pose_stream import Monitor, pose, publish
+from pose_stream import Monitor, next_generation, pose, publish
 
 
 class PoseTest(unittest.TestCase):
+    def test_persistent_generation(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict("os.environ", XDG_STATE_HOME=directory),
+        ):
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                values = list(pool.map(lambda _: next_generation(), range(8)))
+            self.assertEqual(sorted(values), list(range(1, 9)))
+            self.assertEqual(next_generation(), 9)
+            counter = Path(directory) / "homebot/openvins-generation"
+            for bad in ("", "Corrupt", "0", str(2**63 - 1)):
+                counter.write_text(bad)
+                with self.assertRaises(ValueError):
+                    next_generation()
+                self.assertEqual(counter.read_text(), bad)
+
+    def test_zenoh_status_and_order(self):
+        row = "1,1,2,3,0,0,0,1,0,1,2,3,4,5,6".split(",")
+        m = Monitor(0)
+        p = pose(row + ["1"], "b", 0, "live", 2)
+        self.assertTrue(p["zero_velocity_update"])
+        self.assertEqual(p["orientation_variance_rad2"], [4, 5, 6])
+        self.assertEqual(m.accept(p, 1), "fresh")
+        for generation in (None, True, -1, 1, 2, 3.0, 2**63):
+            self.assertIsNone(m.accept(pose(row, "a", 0, "live", generation), 2))
+        self.assertEqual(m.accept(pose(row, "c", 0, "live", 3), 3), "restart")
+        with self.assertRaises(ValueError):
+            pose(row + ["2"], "a", 0, "live")
+
     def test_replay(self):
         publisher = Mock()
         with Path(__file__).with_name("poses_example.csv").open() as file:

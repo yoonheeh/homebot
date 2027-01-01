@@ -14,7 +14,7 @@ import pose_stream
 KEY = "homebot/openvins/depth/v1"
 
 
-def encode(stream_id, seq, device_s, intrinsics, transform, z):
+def encode(stream_id, seq, device_s, intrinsics, transform, z, generation=None):
     height, width = z.shape
     header = dict(
         version=1,
@@ -26,6 +26,8 @@ def encode(stream_id, seq, device_s, intrinsics, transform, z):
         intrinsics=intrinsics,
         imu_to_camera=transform.tolist(),
     )
+    if generation is not None:
+        header["generation"] = generation
     return (
         json.dumps(header, separators=(",", ":"), allow_nan=False).encode()
         + b"\n"
@@ -126,8 +128,9 @@ class Stereo:
 class Worker:
     """Drop new frames while the previous one is being processed or sent."""
 
-    def __init__(self, publisher, stream_id, executor):
+    def __init__(self, publisher, stream_id, executor, generation=None):
         self.publisher = publisher
+        self.generation = generation
         self.stream_id = stream_id
         self.executor = executor
         self.pending = None
@@ -163,13 +166,14 @@ class Worker:
                 self.stereo.intrinsics,
                 self.stereo.transform,
                 z,
+                self.generation,
             )
         )
         if self.dataset:
             self.dataset.event("depth", stamp, "published", seq)
 
 
-def capture_with_depth(capture, stream_id, connect, *args):
+def capture_with_depth(capture, stream_id, connect, *args, generation):
     import zenoh
 
     with (
@@ -177,22 +181,22 @@ def capture_with_depth(capture, stream_id, connect, *args):
         session.declare_publisher(KEY) as publisher,
         ThreadPoolExecutor(max_workers=1) as executor,
     ):
-        worker = Worker(publisher, stream_id, executor)
+        worker = Worker(publisher, stream_id, executor, generation)
         capture(*args, depth=worker)
         if worker.pending is not None:
             worker.pending.result()
 
 
-def fixture(stream_id, seq, device_s):
+def fixture(stream_id, seq, device_s, generation=None):
     x = min(seq, 50) * 0.02
     pose = pose_stream.pose(
-        [device_s, x, 0, 0.5, 0, 0, 0, 1, "1"], stream_id, seq, "replay"
+        [device_s, x, 0, 0.5, 0, 0, 0, 1, "1"], stream_id, seq, "replay", generation
     )
     z = np.full((48, 64), 2 - x, dtype="<f4")
     z[0, 0] = np.nan
     transform = np.array([[0, -1, 0, 0], [0, 0, -1, 0], [1, 0, 0, 0]])
     return pose, encode(
-        stream_id, seq, device_s, [60.0, 60.0, 31.5, 23.5], transform, z
+        stream_id, seq, device_s, [60.0, 60.0, 31.5, 23.5], transform, z, generation
     )
 
 
@@ -210,6 +214,7 @@ if __name__ == "__main__":
     if args.count < 1 or not 0 < args.interval < math.inf:
         parser.error("Use positive count and finite positive interval")
     run = uuid.uuid4().hex
+    generation = pose_stream.next_generation()
     with (
         zenoh.open(pose_stream.config(args.connect)) as session,
         session.declare_publisher(pose_stream.KEY) as poses,
@@ -217,7 +222,7 @@ if __name__ == "__main__":
     ):
         time.sleep(1)
         for seq in range(args.count):
-            pose, data = fixture(run, seq, 1.0 + seq * args.interval)
+            pose, data = fixture(run, seq, 1.0 + seq * args.interval, generation)
             poses.put(json.dumps(pose, allow_nan=False))
             depths.put(data)
             time.sleep(args.interval)

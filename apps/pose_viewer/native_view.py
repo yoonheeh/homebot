@@ -169,7 +169,7 @@ class NativeView:
         for _ in range(len(self.pending)):
             item = self.pending.popleft()
             _, m, pixels = item
-            if m["stream_id"] in sub.retired:
+            if not sub.accepts_run(m["stream_id"], m.get("generation")):
                 continue
             if m["stream_id"] != sub.stream or m["device_s"] > trail.current.t:
                 self.pending.append(item)
@@ -207,12 +207,19 @@ class NativeView:
             if self.depth:
                 height, width = self.depth[2].shape
                 lines.append(f"Depth input: {width} × {height} pixels")
-        if trail.last is not None:
+        if trail.last is None:
+            lines.append("IMU and visual status unknown until first pose")
+        else:
             p = trail.current
             heading = "undefined" if p.heading is None else f"{p.heading:.1f}°"
             lines.extend(
                 [
-                    "Initialized" if p.initialized else "Uninitialized",
+                    "IMU initialized · first full visual update "
+                    + ("complete" if p.initialized else "pending"),
+                    "Last pose used zero-velocity update: "
+                    + {True: "yes", False: "no", None: "unknown"}[
+                        sub.zero_velocity_update
+                    ],
                     "Tracking quality unknown",
                     f"XYZ (m): {p.x:.3f}, {p.y:.3f}, {p.z:.3f}",
                     f"Robot +X heading: {heading}"

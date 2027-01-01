@@ -142,6 +142,7 @@ class DepthTest(unittest.TestCase):
         with (
             patch.dict(sys.modules, depthai=MagicMock()),
             patch("sys.argv", ["oak_live.py", "--zenoh", "--metric-depth"]),
+            patch.object(pose_stream, "next_generation", return_value=42),
             patch("subprocess.Popen") as process,
             patch.object(depth, "capture_with_depth") as capture,
             self.assertRaises(SystemExit),
@@ -151,6 +152,11 @@ class DepthTest(unittest.TestCase):
         run = command[command.index("--stream-id") + 1]
         self.assertRegex(run, "^[0-9a-f]{32}$")
         self.assertEqual(run, capture.call_args.args[1])
+        self.assertEqual(command[command.index("--generation") + 1], "42")
+        self.assertEqual(capture.call_args.kwargs["generation"], 42)
+        pose, raw = depth.fixture(run, 1, 1, generation=42)
+        self.assertEqual(pose["generation"], 42)
+        self.assertEqual(json.loads(raw.split(b"\n", 1)[0])["generation"], 42)
 
     def run_capture(self, worker, profile=None, dataset=None):
         pipeline = Mock()
@@ -357,6 +363,7 @@ class DepthTest(unittest.TestCase):
                     ],
                 ),
                 patch("subprocess.Popen"),
+                patch.object(pose_stream, "next_generation", return_value=42),
                 patch.object(depth, "capture_with_depth") as launch,
                 self.assertRaises(SystemExit),
             ):

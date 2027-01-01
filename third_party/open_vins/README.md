@@ -299,7 +299,9 @@ cannot share it with the manual control streamer. It sends no motor commands.
   and global-to-IMU JPL quaternions in xyzw order. OpenVINS can initialize
   at rest and advance the state using zero-velocity updates. The final
   `initialized` column reports `VioManager::initialized()`, which requires
-  the first full visual update. Stationary poses alone cannot prove tracking
+  the first full visual update. Check stderr for the elapsed device seconds
+  from the first image to each milestone. Visual readiness alone does not
+  prove a feature correction occurred. Stationary poses alone cannot prove tracking
   during motion. Fewer than two fresh poses causes a nonzero exit.
 - Rates use the first and last received timestamps. Missing sequence
   numbers measure losses between received samples, including possible

@@ -226,6 +226,7 @@ class Grid:
     extent: tuple
     cells: object
     bounds: tuple | None
+    generation: int | None = None
 
 
 def _number(v):
@@ -237,6 +238,12 @@ def _coordinate(v):
     return _number(v) and abs(v) <= 1e9
 
 
+def _valid_generation(m):
+    return "generation" not in m or (
+        type(m["generation"]) is int and 1 <= m["generation"] < 2**63
+    )
+
+
 def _envelope(m):
     return (
         type(m["version"]) is int
@@ -244,6 +251,7 @@ def _envelope(m):
         and re.fullmatch("[0-9a-f]{32}", m["stream_id"])
         and type(m["seq"]) is int
         and 0 <= m["seq"] < 2**64
+        and _valid_generation(m)
         and _number(m["device_s"])
     )
 
@@ -286,7 +294,16 @@ def _grid(now, payload):
                 y + r * int(rows[0]),
                 y + r * (int(rows[-1]) + 1),
             )
-    return Grid(m["stream_id"], m["seq"], m["device_s"], now, extent, cells, bounds)
+    return Grid(
+        m["stream_id"],
+        m["seq"],
+        m["device_s"],
+        now,
+        extent,
+        cells,
+        bounds,
+        m.get("generation"),
+    )
 
 
 class Subscriber:
@@ -294,6 +311,8 @@ class Subscriber:
         self.mapping = mapping
         self.trail = trail
         self.stream = None
+        self.generation = None
+        self.zero_velocity_update = None
         self.retired = set()
         self.mount = mount
         self.grid = None
@@ -301,19 +320,27 @@ class Subscriber:
         self.pending = deque(maxlen=3)
         self.source = "waiting"
 
+    def accepts_run(self, stream, generation):
+        if stream == self.stream:
+            return generation == self.generation
+        return stream not in self.retired and (
+            self.generation is None
+            or (generation is not None and generation > self.generation)
+        )
+
     def receive_grid(self, now, payload):
         try:
             g = _grid(now, payload)
         except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
             return
-        if g.stream in self.retired:
+        if not self.accepts_run(g.stream, g.generation):
             return
         self.pending.append(g)
         self._match()
 
     def _match(self):
         for g in tuple(self.pending):
-            if g.stream in self.retired:
+            if not self.accepts_run(g.stream, g.generation):
                 self.pending.remove(g)
             elif g.stream == self.stream and g.t <= self.trail.current.t:
                 self.pending.remove(g)
@@ -332,6 +359,11 @@ class Subscriber:
                 or not re.fullmatch("[0-9a-f]{32}", stream)
                 or type(seq) is not int
                 or seq < 0
+                or not _valid_generation(m)
+                or (
+                    "zero_velocity_update" in m
+                    and type(m["zero_velocity_update"]) is not bool
+                )
                 or (self.mapping and not _envelope(m))
                 or m["frame"] != "openvins_local"
                 or m["child_frame"] != "imu"
@@ -349,7 +381,7 @@ class Subscriber:
                 return
         except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
             return
-        if stream in self.retired:
+        if not self.accepts_run(stream, m.get("generation")):
             return
         restart = stream != self.stream
         if not restart and (seq <= self.seq or p.t <= self.trail.current.t):
@@ -364,6 +396,8 @@ class Subscriber:
         self.exposures.append(p.t)
         self.trail.add(now, p, restart, not restart and seq != self.seq + 1)
         self.stream, self.seq, self.source = stream, seq, m["source"]
+        self.generation = m.get("generation")
+        self.zero_velocity_update = m.get("zero_velocity_update")
         self._match()
 
 

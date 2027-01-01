@@ -14,6 +14,14 @@
 #include "utils/sensor_data.h"
 
 namespace {
+// The pinned manager exposes this decision to subclasses. Capture uses
+// synchronous camera updates with ZUPT enabled throughout the run.
+class LiveEstimator final : public ov_msckf::VioManager {
+ public:
+  using ov_msckf::VioManager::VioManager;
+  bool used_zero_velocity_update() const { return did_zupt_update; }
+};
+
 // oak_live.py writes ASCII measurements and two fixed-size grayscale images
 // immediately after each frame header. Keep estimator logging off the CSV.
 double number() {
@@ -56,12 +64,14 @@ ov_msckf::VioManagerOptions configure() {
 
 int main(int argc, char **argv) try {
   std::ofstream stream;
-  if (argc == 4 && std::string(argv[2]) == "--pose-fd") {
+  const bool status = argc == 4 && std::string(argv[2]) == "--pose-status-fd";
+  if (status || (argc == 4 && std::string(argv[2]) == "--pose-fd")) {
     stream.exceptions(std::ios::failbit | std::ios::badbit);
     stream.open(std::string("/dev/fd/") + argv[3]);
     stream << std::setprecision(17);
   } else if (argc != 2) {
-    throw std::runtime_error("Usage: live poses.csv [--pose-fd FD]");
+    throw std::runtime_error(
+        "Usage: live poses.csv [--pose-fd FD | --pose-status-fd FD]");
   }
   std::cin.tie(nullptr);
   std::ofstream csv;
@@ -70,8 +80,10 @@ int main(int argc, char **argv) try {
   csv << "device_s,x_m,y_m,z_m,qx,qy,qz,qw,initialized\n"
       << std::setprecision(17);
   auto options = configure();
-  ov_msckf::VioManager estimator(options);
+  LiveEstimator estimator(options);
   double first = -1, imu = -1, camera = -1;
+  double first_camera = -1;
+  bool visual = false;
   int poses = 0, frames = 0;
   char type;
   while (std::cin >> type && type != 'E') {
@@ -101,7 +113,7 @@ int main(int argc, char **argv) try {
       frame.images.push_back(image);
       frame.masks.push_back(cv::Mat::zeros(image.size(), CV_8UC1));
     }
-    ++frames;
+    if (++frames == 1) first_camera = t;
     estimator.feed_measurement_camera(frame);
     const auto state = estimator.get_state();
     // Zero-velocity updates can advance the initialized IMU state before
@@ -112,7 +124,13 @@ int main(int argc, char **argv) try {
     if (!p.allFinite() || !q.allFinite() || std::abs(q.norm() - 1) > 1e-5)
       throw std::runtime_error("Invalid pose");
     if (++poses == 1)
-      std::cerr << "First fresh pose at frame " << frames << '\n';
+      std::cerr << "First fresh pose at frame " << frames << " after "
+                << t - first_camera << " s from first image\n";
+    if (!visual && estimator.initialized()) {
+      visual = true;
+      std::cerr << "First full visual update at frame " << frames << " after "
+                << t - first_camera << " s from first image\n";
+    }
     auto write_pose = [&](std::ostream &out) {
       out << t << ',' << p.x() << ',' << p.y() << ',' << p.z() << ',' << q(0)
           << ',' << q(1) << ',' << q(2) << ',' << q(3) << ','
@@ -125,6 +143,7 @@ int main(int argc, char **argv) try {
           state, {state->_imu->p(), state->_imu->q()});
       write_pose(stream);
       for (int i = 0; i < 6; ++i) stream << ',' << cov(i, i);
+      if (status) stream << ',' << estimator.used_zero_velocity_update();
       stream << std::endl;
     }
   }

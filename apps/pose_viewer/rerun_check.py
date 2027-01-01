@@ -21,6 +21,7 @@ def check(path, current_only=False, calibrated=False):
     )
     try:
         view.update(s, 0)
+        assert "unknown until first pose" in view.status
         metadata = sample(
             1,
             width=3,
@@ -39,7 +40,7 @@ def check(path, current_only=False, calibrated=False):
         assert not view.pending
         view.receive_depth(0, data)
         s.receive_grid(0, grid(1))
-        s.receive(0.1, message(1, initialized=False))
+        s.receive(0.1, message(1, initialized=False, zero_velocity_update=True))
         view.update(s, 0.1)
         assert view.depth is not None and view.depth[2][1, 2] == 5
         np.testing.assert_allclose(view.depth[2][1, 1], 61.7)
@@ -47,9 +48,14 @@ def check(path, current_only=False, calibrated=False):
         assert len(points) == 5
         np.testing.assert_allclose(points[-1], [5 / 3, 0, 5])
         assert "Depth input: 3 × 2 pixels" in view.status
-        assert "Uninitialized" in view.status
-        s.receive(0.2, message(2, position_m=[0.2, 0, 0.25]))
+        assert "IMU initialized · first full visual update pending" in view.status
+        assert "zero-velocity update: yes" in view.status
+        s.receive(
+            0.2, message(2, position_m=[0.2, 0, 0.25], zero_velocity_update=False)
+        )
         view.update(s, 0.2)
+        assert "first full visual update complete" in view.status
+        assert "zero-velocity update: no" in view.status
         assert s.trail.current.z == 0.25
         s.receive(
             0.3,
@@ -70,9 +76,19 @@ def check(path, current_only=False, calibrated=False):
             assert "90.0°" in view.status
         view.update(s, 1)
         assert view.status.count("STALE") == 3
-        s.receive(1, message(1, "b"))
+        s.receive(1, message(1, "b", generation=3))
+        for generation in (1, 2, None):
+            header = metadata | {"stream_id": "b" * 32}
+            if generation is not None:
+                header["generation"] = generation
+            view.receive_depth(1, json.dumps(header).encode() + b"\n" + data[-24:])
         view.update(s, 1)
+        assert "zero-velocity update: unknown" in view.status
         assert view.depth is None and s.grid is None
+        header["generation"] = 3
+        view.receive_depth(1, json.dumps(header).encode() + b"\n" + data[-24:])
+        view.update(s, 1)
+        assert view.depth is not None
         print(view.status)
     finally:
         view.close()

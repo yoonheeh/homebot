@@ -68,6 +68,29 @@ class MapTest(unittest.TestCase):
         self.assertEqual(s.grid.t, 0.1)
         self.assertEqual(s.trail.current.t, 0.2)
 
+    def test_unseen_old_run_after_subscriber_restart(self):
+        s = self.sub
+        s.receive_grid(0, grid(1, "b", generation=2))
+        s.receive(0, message(1, "b", generation=2))
+        self.assertEqual(s.grid.generation, 2)
+        for extra in (
+            {},
+            *({"generation": value} for value in (None, 0, -1, 1, 2, 3.0, True, 2**63)),
+        ):
+            s.receive(1, message(8, "a", **extra))
+            s.receive_grid(1, grid(8, "a", **extra))
+        s.receive(1, message(8, "b", generation=3))
+        s.receive(1, message(8, "b", generation=2, zero_velocity_update=1))
+        s.receive_grid(1, grid(3, "b", generation=1))
+        s.receive(2, message(3, "b", generation=2))
+        self.assertEqual(s.trail.last, 2)
+        self.assertEqual(s.grid.seq, 1)
+        self.assertEqual(s.trail.restarts, 0)
+        s.receive(3, message(1, "c", generation=3))
+        s.receive_grid(3, grid(1, "c", generation=3))
+        self.assertEqual(s.grid.generation, 3)
+        self.assertEqual(s.trail.restarts, 1)
+
     def test_capacity_and_sequence(self):
         s = self.sub
         s.receive(0, message(1))

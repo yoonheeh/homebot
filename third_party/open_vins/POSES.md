@@ -14,7 +14,7 @@ on Firefly in this setup.
   pose through `pose_stream.py`.
 - Add [`--zenoh --metric-depth`](#publish-synchronized-metric-depth) to
   also publish depth computed by `metric_depth.py` from the same stereo
-  pairs. Match messages by `stream_id` and `device_s`.
+  pairs. Match messages by `generation`, `stream_id` and `device_s`.
 
 ## Read a pose
 
@@ -22,22 +22,53 @@ Subscribe to `homebot/openvins/pose/v1`. Each sample is one UTF-8 JSON object.
 This example replays a CSV row before the first full visual update.
 
 ```json
-{"version":1,"stream_id":"95bc518c2949413982c6ad473993e25c","seq":0,"source":"replay","device_s":3.048,"frame":"openvins_local","child_frame":"imu","position_m":[0,0,0],"q_global_to_imu_jpl_xyzw":[0,0,0,1],"initialized":false,"tracking":"unknown","position_variance_m2":null,"orientation_variance_rad2":null}
+{"version":1,"stream_id":"95bc518c2949413982c6ad473993e25c","generation":1,"seq":0,"source":"replay","device_s":3.048,"frame":"openvins_local","child_frame":"imu","position_m":[0,0,0],"q_global_to_imu_jpl_xyzw":[0,0,0,1],"initialized":false,"tracking":"unknown","position_variance_m2":null,"orientation_variance_rad2":null}
 ```
 
 - Run one publisher per key. Each invocation generates a new UUID (32 hex digits).
-  On change, discard the old trajectory and reset sequence and time comparisons.
+  On an accepted restart, discard the old trajectory and reset sequence and time comparisons.
   Sequence starts at zero. Gaps indicate missed samples. Only accept increasing
   sequence and device time within a run. Device seconds identify left exposure,
   not Unix time. Use local monotonic time since the last accepted sample for
   silence detection. This cannot measure network delay or detect a queued backlog.
 - `source` is `live` or `replay`. A fresh sample means the estimator advanced.
   `initialized` mirrors the CSV flag. Even true only establishes that a full
-  visual update has occurred. Current visual tracking remains unknown.
+  pass through the visual update routine has completed. It does not
+  guarantee any feature corrected the state or that tracking is healthy.
+- The first output pose confirms IMU initialization. During live capture,
+  `zero_velocity_update` reports whether OpenVINS applied the stationary
+  constraint at that exposure. A false result does not prove motion. CSV
+  replay and older publishers omit this flag, so the decision is unknown.
 - Live variance arrays give xyz diagonal entries of the filter's marginal
   covariance for local position and small IMU attitude errors respectively.
   They omit correlations and mounting uncertainty. CSV replay has neither
   estimate. Null means unavailable, never zero.
+
+## Order publisher restarts
+
+Use one publisher account and a persistent state directory per feed. Each
+capture or replay command reserves a positive integer `generation` up to
+2⁶³ − 1 in `$XDG_STATE_HOME/homebot/openvins-generation` (default
+`~/.local/state/homebot/openvins-generation`). The publisher locks and
+updates the counter before publishing. Gaps are fine. Keep the counter
+when upgrading, and ensure the directory is writable. A corrupt counter
+stops publishing. Only restore it from a known current backup.
+
+Require the same generation for the same UUID. Switch to a different UUID
+only with a higher generation. This prevents delayed packets from replacing
+a newer stream, even if the receiver missed the previous run entirely.
+A new receiver has no ordering information until it sees its first run.
+Older senders without generations retain UUID-only behavior until the
+receiver accepts a numbered run. Use an isolated endpoint for a replay
+on another machine. Its counter is independent of the robot's.
+If you reset the counter or move to a new publisher account or device,
+stop the previous publisher, drain its queues and restart all consumers.
+
+Upgrade `live`, `pose_stream.py`, `oak_live.py`, `metric_depth.py`, the mapper
+and viewer together. The status publisher uses `live --pose-status-fd`.
+Existing users of `--pose-fd` and the nine-column CSV keep their formats.
+The new publisher adds one final 0 or 1 to the pipe after the six variance
+fields. The CSV stays unchanged.
 
 ## Locate the chassis
 
@@ -90,7 +121,7 @@ first. Use a fresh CSV filename on each run.
 ```
 
 The estimator flushes each CSV row before writing the same fields and six
-variances to a separate pipe. A blocked publisher can slow capture and a
+variances plus the zero-velocity flag to a separate pipe. A blocked publisher can slow capture and a
 publisher failure can end the run. Omit `--zenoh` for independent CSV capture
 without installing Zenoh.
 
@@ -110,7 +141,7 @@ For standalone deployment, copy `metric_depth.py` alongside `live`,
 multicast discovery disabled.
 
 Subscribe to `homebot/openvins/depth/v1`. Split at the first LF. The UTF-8
-JSON header contains `version` (1), `stream_id`, `seq`, `device_s`, `width`,
+JSON header contains `version` (1), `generation`, `stream_id`, `seq`, `device_s`, `width`,
 `height`, `intrinsics` ([fx, fy, cx, cy] in pixels) and `imu_to_camera`
 (three rows of [R | t], translation in metres). Require positive bounded
 dimensions and exactly 4 × width × height remaining bytes. Read them as
@@ -118,7 +149,8 @@ row-major little-endian float32 optical Z in metres. Invalid disparities
 produce NaN. Pixel (u, v) projects to ((u − cx) Z / fx, (v − cy) Z / fy, Z)
 in the rectified left camera, with X right, Y down and Z forward.
 
-Match poses by exact (stream_id, device_s) at left mid-exposure. Each topic
+Match poses by exact (generation, stream_id, device_s) at left mid-exposure.
+Use a mapper that echoes the same generation on its output grid. Each topic
 counts independently. Bound pending samples and discard unmatched ones,
 including during estimator startup. Clear both on restart. A match says
 nothing about tracking quality.
