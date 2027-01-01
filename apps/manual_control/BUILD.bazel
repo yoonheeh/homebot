@@ -48,6 +48,7 @@ cc_binary(
         "-lm",
     ],
     deps = [
+        "//infrastructure/zenoh:session",
         "//mechanism/perception/stream:streamer_lib",
         "@nlohmann_json//:json",
     ],

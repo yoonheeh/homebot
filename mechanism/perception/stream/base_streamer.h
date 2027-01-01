@@ -7,25 +7,22 @@
 #include <string>
 #include <thread>
 #include <vector>
-#include <zmq.hpp>
+
+#include "mechanism/perception/stream/camera.h"
 
 // Shared global kill switch
 extern std::atomic<bool> quitEvent;
 
 class BaseStreamer {
  protected:
-  zmq::socket_t publisher_;
-  std::string endpoint_;
+  homebot::CameraPublisher publisher_;
 
   std::thread worker_thread_;
   std::function<void(dai::Pipeline*)> loop_function_;
 
  public:
-  BaseStreamer(zmq::context_t& context, const std::string& endpoint)
-      : publisher_(context, ZMQ_PUB), endpoint_(endpoint) {
-    publisher_.bind(endpoint_);
-    std::cout << "ZeroMQ Publisher bound to " << endpoint_ << std::endl;
-  }
+  BaseStreamer(homebot::Session& session, const std::string& key)
+      : publisher_(session, key) {}
 
   virtual ~BaseStreamer() { stop(); }
 

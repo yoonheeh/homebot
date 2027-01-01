@@ -1,3 +1,4 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 load("//scripts:deploy.bzl", "deploy", "deploy_uv")
 load("//scripts:remote_test.bzl", "remote_cc_check", "remote_hardware_check")
@@ -28,8 +29,7 @@ cc_library(
     visibility = ["//apps:__subpackages__"],
     deps = [
         "//third_party/depthai:depthai-core",
-        "@cppzmq",
-        "@libzmq",
+        ":camera",
         "@opencv",
     ],
 )
@@ -44,6 +44,7 @@ deploy_uv(
     name = "deploy_flask_server",
     srcs = [
         "server.py",
+        "camera.py",
         "//:pyproject.toml",
         "//:uv.lock",
     ],
@@ -72,9 +73,48 @@ remote_cc_check(
 remote_hardware_check(
     name = "remote_hardware_check",
     data = [
+        "camera.py",
         ":config",
         "//:pyproject.toml",
         "//:uv.lock",
     ],
     test_script = "test_vision_pipeline.py",
+)
+
+cc_library(
+    name = "camera",
+    hdrs = ["camera.h"],
+    visibility = ["//train/data_collector:__pkg__"],
+    deps = ["//infrastructure/zenoh:session"],
+)
+
+cc_binary(
+    name = "camera_peer",
+    testonly = True,
+    srcs = ["tests/camera_peer.cpp"],
+    deps = [":camera"],
+)
+
+sh_test(
+    name = "camera_test",
+    size = "medium",
+    srcs = ["tests/camera_test.sh"],
+    args = [
+        "$(location :camera_peer)",
+        "$(location //train/data_collector:data_collector)",
+    ],
+    data = [
+        ":camera_peer",
+        ":config",
+        "camera.py",
+        "server.py",
+        "test_vision_pipeline.py",
+        "tests/camera_test.py",
+        "//:pyproject.toml",
+        "//:uv.lock",
+        "//train/data_collector:data_collector",
+    ],
+    # uv uses the host package cache. The peers talk over private Unix sockets.
+    env_inherit = ["HOME", "PATH"],
+    local = True,
 )
