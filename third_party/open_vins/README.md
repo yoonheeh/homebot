@@ -225,8 +225,9 @@ and cumulative IMU count against the recorded streams.
 
 ## Live stereo and IMU on Firefly
 
-See [OpenVINS poses over Zenoh](POSES.md) for optional live publishing,
-CSV replay, a subscriber and the chassis transform.
+Use [POSES.md](POSES.md) to publish poses and depth over Zenoh or to
+read them in a viewer or mapper. It explains the message fields, coordinate
+frames and how to match depth to a pose.
 
 Build the ROS-free estimator and exercise its input reader on the host.
 
@@ -247,8 +248,15 @@ into the same temporary directory on the board. From there run
 For IMU alignment and profile generation, follow the
 [OAK-D calibration guide](../../infrastructure/tools/calibration/oakd/README.md).
 
-To apply a saved profile, append `--calibration rotation.json` to the
-`oak_live.py` command. This also works with `--zenoh --metric-depth`.
+The guide saves the output of `rotation.py` as `rotation.json` because
+it estimates only the rotation between the IMU and the cameras. The file
+contains two complete 3×4 transforms. Each combines the estimated rotation
+with the factory translation. The saved gyro and accelerometer biases and
+time offset are zero, and the acceleration scales are one.
+
+Copy the JSON file to Firefly and pass its path to `--calibration`. Any
+filename works. For example, if you copied it next to `oak_live.py` and
+run the command from that directory, append `--calibration rotation.json`.
 Use a profile from this device. Startup prints the selected file, biases,
 scales, time offset and camera matrices. Invalid profiles stop the run.
 Omit the flag to restore device settings. Nothing writes to EEPROM.

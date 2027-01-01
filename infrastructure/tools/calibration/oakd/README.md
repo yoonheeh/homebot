@@ -332,7 +332,10 @@ for pairing failures and `clipped_pairs` for missing corrected IMU coverage.
 
 ### Reload a private recording from another worktree
 
-Keep a named directory under `~/.local/state/homebot/datasets` on your Mac.
+Keep each recording under `$XDG_DATA_HOME/homebot/datasets` (default
+`~/.local/share/homebot/datasets`). To use an existing library in the old
+location, set `HOMEBOT_DATASETS="$HOME/.local/state/homebot/datasets"`
+and export it before running the script.
 Each name must start with a letter or digit and may also include dots,
 underscores and hyphens. For example, to save an existing completed run,
 set `source_run` to the folder containing `dataset/manifest.json` and
@@ -341,7 +344,7 @@ set `source_run` to the folder containing `dataset/manifest.json` and
 ```sh
 umask 077
 source_run=/path/to/completed/run
-library="$HOME/.local/state/homebot/datasets"
+library="${HOMEBOT_DATASETS:-${XDG_DATA_HOME:-$HOME/.local/share}/homebot/datasets}"
 mkdir -p "$library"
 mkdir "$library/first-loop" && cp -R "$source_run/." "$library/first-loop/"
 ```
@@ -357,7 +360,8 @@ scripts/replay_oak_dataset.sh first-loop
 ```
 
 Each invocation prints a new private directory under
-`~/.local/state/homebot/replays`. Look there for `poses.csv` and
+`$XDG_STATE_HOME/homebot/replays` (default `~/.local/state/homebot/replays`).
+Look there for `poses.csv` and
 `openvins.log`. The script removes the temporary binary on exit.
 An incomplete export or failed estimator run does not produce a final CSV.
 Keep the original poses for comparison. Different builds can produce

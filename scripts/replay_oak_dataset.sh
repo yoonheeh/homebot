@@ -9,7 +9,11 @@ if [[ $# != 1 || ! $1 =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]; then
 fi
 
 cd "$(dirname "$0")/.."
-library=${HOMEBOT_DATASETS:-"$HOME/.local/state/homebot/datasets"}
+data_home=${XDG_DATA_HOME:-}
+state_home=${XDG_STATE_HOME:-}
+[[ $data_home = /* ]] || data_home="$HOME/.local/share"
+[[ $state_home = /* ]] || state_home="$HOME/.local/state"
+library=${HOMEBOT_DATASETS:-"$data_home/homebot/datasets"}
 dataset="$library/$1/dataset"
 if [[ ! -f "$dataset/manifest.json" || ! -f "$dataset/samples" ]]; then
     echo "Expected manifest.json and samples in $dataset" >&2
@@ -17,7 +21,7 @@ if [[ ! -f "$dataset/manifest.json" || ! -f "$dataset/samples" ]]; then
 fi
 
 bazel build --lockfile_mode=off -c opt //third_party/open_vins:live
-results="$HOME/.local/state/homebot/replays"
+results="$state_home/homebot/replays"
 mkdir -p "$results"
 run=$(mktemp -d "$results/$1.XXXXXXXX")
 echo "Replay directory: $run"

@@ -1,4 +1,22 @@
-# OpenVINS poses over Zenoh
+# Publish and read OpenVINS poses and stereo depth over Zenoh
+
+Use this guide to connect a viewer or mapper to a running estimator,
+or [test a subscriber with a CSV replay](#try-the-subscriber-without-a-camera).
+It describes the messages, their coordinate frames and how to match a
+depth image to a pose.
+
+On Firefly, `oak_live.py` creates the DepthAI pipeline. `capture.py` starts it and sends
+stereo images and IMU measurements through a local pipe to the OpenVINS
+`live` executable, which writes poses to CSV. The raw sensor streams stay
+on Firefly in this setup.
+
+- Add [`--zenoh`](#publish-during-capture) to publish the estimated IMU
+  pose through `pose_stream.py`.
+- Add [`--zenoh --metric-depth`](#publish-synchronized-metric-depth) to
+  also publish depth computed by `metric_depth.py` from the same stereo
+  pairs. Match messages by `stream_id` and `device_s`.
+
+## Read a pose
 
 Subscribe to `homebot/openvins/pose/v1`. Each sample is one UTF-8 JSON object.
 This example replays a CSV row before the first full visual update.

@@ -15,7 +15,7 @@ class IMotorDriver {
   virtual void sendVelocityCommand(float left_rad_sec, float right_rad_sec) = 0;
 };
 
-// Interface for broadcasting telemetry (ZMQ Publisher or Mock)
+// Interface for broadcasting telemetry (Zenoh Publisher or Mock)
 class ITelemetryPublisher {
  public:
   virtual ~ITelemetryPublisher() = default;
