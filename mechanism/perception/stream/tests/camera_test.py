@@ -667,6 +667,16 @@ def invalid_samples():
                 assert future.result() is False
 
 
+# Limited-range BT.601 red. Planar decoding sees alternating U and V
+# within each plane, even though the luma and byte count are identical.
+RED_NV12 = bytes([82]) * (640 * 400) + bytes([90, 240]) * (320 * 200)
+
+
+def check_red(image, shape):
+    assert image.shape == shape
+    assert image[:, :, :2].max() < 5 and image[:, :, 2].min() > 250
+
+
 def recording(folder):
     with publisher() as send, child(COLLECTOR, cwd=folder) as process:
         process.stdin.write(b"kitchen\n")
@@ -696,7 +706,7 @@ def recording(folder):
                 time.sleep(0.025)
             send("rgb", b"\x00\xff\x00\x80\x01")
             time.sleep(0.05)
-            send("rgb", jpeg)
+            send("rgb", RED_NV12)
             until(lambda: None, lambda: len(images()) > count)
             for _ in range(5):
                 session.put("homebot/control/wheels", b'{"v_left":7.5,"v_right":-2.25}')
@@ -710,6 +720,8 @@ def recording(folder):
             rows = list(csv.reader(f))
         assert rows.pop(0) == ["timestamp", "frame_id", "v_left", "v_right", "prompt"]
         assert len(rows) == count + 2
+        saved = next(folder.glob(f"episode_*/frame_{count:05}.jpg"))
+        check_red(cv2.imread(str(saved)), (224, 224, 3))
         for i, (timestamp, name, left, right, prompt) in enumerate(rows):
             assert (
                 float(timestamp) > 0
@@ -728,6 +740,7 @@ if __name__ == "__main__":
         ExitStack() as cleanup,
     ):
         os.environ["TMPDIR"] = os.path.realpath(tmp)
+        check_red(server.rgb_image(RED_NV12), (400, 640, 3))
         transport()
         recorder_restart()
         for stream in STREAMS:

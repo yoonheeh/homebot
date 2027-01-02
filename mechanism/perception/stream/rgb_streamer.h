@@ -17,12 +17,11 @@ class RgbStreamer : public BaseStreamer {
 
   void setupPipeline(dai::Pipeline& pipeline) override {
     auto cam = pipeline.create<dai::node::Camera>()->build();
-    auto videoQueue = cam->requestOutput(std::make_pair(width_, height_),
-                                         std::nullopt, dai::ImgResizeMode::CROP,
-                                         (float)stream_fps_, std::nullopt)
-                          ->createOutputQueue();
-
-    // TODO: BGR conversion
+    auto videoQueue =
+        cam->requestOutput(std::make_pair(width_, height_),
+                           dai::ImgFrame::Type::NV12, dai::ImgResizeMode::CROP,
+                           (float)stream_fps_, std::nullopt)
+            ->createOutputQueue();
 
     auto controlQueue = cam->inputControl.createInputQueue();
 
@@ -44,6 +43,19 @@ class RgbStreamer : public BaseStreamer {
           continue;
         }
         const auto& bytes = videoIn->getData();
+        // The topic carries only bytes. I420 has the same size as NV12.
+        if (videoIn->getType() != dai::ImgFrame::Type::NV12 ||
+            videoIn->getWidth() != width_ || videoIn->getHeight() != height_ ||
+            videoIn->getStride() != width_ ||
+            bytes.size() != static_cast<size_t>(width_) * height_ * 3 / 2) {
+          std::cerr << "Expected packed NV12 " << width_ << "x" << height_
+                    << ", got type " << static_cast<int>(videoIn->getType())
+                    << " " << videoIn->getWidth() << "x" << videoIn->getHeight()
+                    << " stride " << videoIn->getStride() << " bytes "
+                    << bytes.size() << "\n";
+          quitEvent = true;
+          break;
+        }
         if (!publisher_.send(bytes.data(), bytes.size())) {
           std::cerr << "Failed to publish rgb frame\n";
           quitEvent = true;
