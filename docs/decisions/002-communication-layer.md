@@ -24,6 +24,8 @@ The image measurements with shared memory describe an experimental configuration
 
 ## What to keep testing
 
+[Camera restart timing remains open (#130)](https://github.com/yoonheeh/homebot/issues/130). In a Mac test after a publisher restart, the depth reader skipped a sample even though the publisher reported a successful send. Frame timing jitter reached 18.1 ms against the 15 ms limit. The logs do not establish where the sample was lost. This host test is separate from the Firefly measurements above.
+
 Keep [the C++ to Python exchange test](../../examples/zenoh/exchange_test.py) in the host suite. It exercises both programs and checks payload bytes. Continue testing the actual publisher and readers for recovery, stale frames, startup loss, resource release and progress when another reader slows down. Before enabling shared memory for long-running readers, establish whether retained memory stabilizes and how the application handles first-frame delays and missing frames.
 
 ## Reproduce the measurements
