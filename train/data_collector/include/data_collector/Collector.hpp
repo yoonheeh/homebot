@@ -46,7 +46,7 @@ class DataCollectorCore {
     state_.update(v_left, v_right);
   }
 
-  // Called when a ZMQ camera frame arrives
+  // Called when a Zenoh camera frame arrives
   void onCameraMessage(const cv::Mat& raw_image, double timestamp) {
     // 1. Grab the latest state
     float v_left, v_right;

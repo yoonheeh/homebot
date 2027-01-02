@@ -111,7 +111,7 @@ Choose one program per serial device. Both use `/dev/ttyACM0` by default and tak
 
 ### Deploying the host programs
 
-Use Bazel 9.4.0 and a Firefly account with SSH, SCP and access to the Pico serial device. Control publishes wheel values over Zenoh. The [camera and recording instructions](train/README.md#data-collection) cover RGB, depth and the optional Python viewer. Neither the programs nor the default Python environment needs ZeroMQ. Bazel still builds it for the [historical transport comparison](mechanism/common/ipc_benchmark/README.md) and its tests, including during wildcard builds. The pinned ARM64 toolchain archive contains Debian’s ZeroMQ package, which is excluded from the compiler inputs.
+Use Bazel 9.4.0 and a Firefly account with SSH, SCP and access to the Pico serial device. Control publishes wheel values over Zenoh. The [camera and recording instructions](train/README.md#data-collection) cover RGB, depth and the optional Python viewer. The programs, tests and default Python environment no longer require ZeroMQ. [ADR-002](docs/decisions/002-communication-layer.md) explains the decision and links to the archived benchmarks and replay instructions. The pinned ARM64 toolchain archive contains Debian’s ZeroMQ package, which is excluded from the compiler inputs.
 
 After confirming board access and stopping previous readers, deploy both matching binaries from the same checkout. Each command copies one program to `~/homebot/bin` without starting it. Replace `user@host` with the configured SSH destination.
 

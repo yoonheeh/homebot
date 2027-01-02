@@ -64,10 +64,6 @@ bazel_dep(name = "opentelemetry-cpp", version = "1.27.0")
 # Google Tests
 bazel_dep(name = "googletest", version = "1.17.0.bcr.2")
 
-# Only mechanism/common/ipc_benchmark uses ZeroMQ for comparison replay.
-bazel_dep(name = "cppzmq", version = "4.10.0.bcr.2", dev_dependency = True)
-bazel_dep(name = "libzmq", version = "4.3.5.bcr.5", dev_dependency = True)
-
 # OpenCV
 bazel_dep(name = "opencv", version = "5.0.0")
 
@@ -160,4 +156,13 @@ http_file(
     name = "zenoh_wheel_linux_arm64",
     sha256 = "d732e89381c1ad28ee587ad11da4ed2d8b12d985f32d0485658c81b125f4ef9b",
     urls = ["https://files.pythonhosted.org/packages/d7/77/109bfe0339b16e81fe2f3428dc6098c4d4e7586a2a317b1e91f190a4c023/eclipse_zenoh-1.10.2-cp39-abi3-manylinux_2_28_aarch64.whl"],
+)
+
+# googleapis now leaves switched_rules empty. Envoy's obsolete import
+# breaks bazel mod graph. Remove this override and patch when the selected
+# envoy_api release drops the com_google_googleapis_imports use_repo call.
+single_version_override(
+    module_name = "envoy_api",
+    patches = ["//:envoy.patch"],
+    version = "0.0.0-20251216-6ef568c",
 )

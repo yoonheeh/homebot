@@ -34,6 +34,10 @@ and visualization. We need a build/dependency story for both languages.
   shared contract into Bazel (`cc_proto_library` + `py_proto_library`) and keep
   the rest of Python on uv.
 
+### [ADR-002 — Zenoh for wheel and camera messages](docs/decisions/002-communication-layer.md)
+
+The decision explains why Firefly uses separate Unix sockets for wheels and cameras and links to the exact revisions for replay.
+
 ## Model Files
 
 ### YOLOv5s (RK3588 NPU)
