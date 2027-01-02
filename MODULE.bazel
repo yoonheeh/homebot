@@ -161,3 +161,12 @@ http_file(
     sha256 = "d732e89381c1ad28ee587ad11da4ed2d8b12d985f32d0485658c81b125f4ef9b",
     urls = ["https://files.pythonhosted.org/packages/d7/77/109bfe0339b16e81fe2f3428dc6098c4d4e7586a2a317b1e91f190a4c023/eclipse_zenoh-1.10.2-cp39-abi3-manylinux_2_28_aarch64.whl"],
 )
+
+# googleapis now leaves switched_rules empty. Envoy's obsolete import
+# breaks bazel mod graph. Remove this override and patch when the selected
+# envoy_api release drops the com_google_googleapis_imports use_repo call.
+single_version_override(
+    module_name = "envoy_api",
+    patches = ["//:envoy.patch"],
+    version = "0.0.0-20251216-6ef568c",
+)
