@@ -4,6 +4,7 @@
 #include <fstream>
 #include <iostream>
 #include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
 #include <thread>
 
 #include "data_collector/Collector.hpp"
@@ -51,10 +52,12 @@ void camera_subscriber_thread(DataCollectorCore& core,
   homebot::receiveRgb(running, [&](std::vector<uint8_t>& msg) {
     auto now = std::chrono::system_clock::now();
     double ts = std::chrono::duration<double>(now.time_since_epoch()).count();
-    // Preserve the existing BGR/JPEG decoder. NV12 delivery does not imply
-    // that the collector knows how to decode it.
     cv::Mat image;
-    if (msg.size() == 640 * 480 * 3) {
+    constexpr int width = 640, height = 400;
+    if (msg.size() == width * height * 3 / 2) {
+      cv::Mat nv12(height * 3 / 2, width, CV_8UC1, msg.data());
+      cv::cvtColor(nv12, image, cv::COLOR_YUV2BGR_NV12);
+    } else if (msg.size() == 640 * 480 * 3) {
       image = cv::Mat(480, 640, CV_8UC3, msg.data()).clone();
     } else if (!msg.empty()) {
       image = cv::imdecode(msg, cv::IMREAD_COLOR);
