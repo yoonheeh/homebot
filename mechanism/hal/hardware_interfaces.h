@@ -1,7 +1,7 @@
 // interfaces.hpp
 #pragma once
 
-// Interface for getting driving commands (Hardware Keyboard, ZMQ, or Mock)
+// Interface for getting driving commands (Hardware Keyboard or Mock)
 class IInputProvider {
  public:
   virtual ~IInputProvider() = default;

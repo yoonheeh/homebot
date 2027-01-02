@@ -39,6 +39,4 @@ static void BM_MemCopy_Depth_480p(benchmark::State& state) {
 }
 BENCHMARK(BM_MemCopy_Depth_480p);
 
-// You can add ZMQ send/recv benchmarks here as well
-
 BENCHMARK_MAIN();

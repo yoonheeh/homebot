@@ -64,10 +64,6 @@ bazel_dep(name = "opentelemetry-cpp", version = "1.27.0")
 # Google Tests
 bazel_dep(name = "googletest", version = "1.17.0.bcr.2")
 
-# Only mechanism/common/ipc_benchmark uses ZeroMQ for comparison replay.
-bazel_dep(name = "cppzmq", version = "4.10.0.bcr.2", dev_dependency = True)
-bazel_dep(name = "libzmq", version = "4.3.5.bcr.5", dev_dependency = True)
-
 # OpenCV
 bazel_dep(name = "opencv", version = "5.0.0")
 

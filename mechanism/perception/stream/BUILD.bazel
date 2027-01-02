@@ -59,7 +59,6 @@ cc_binary(
     deps = [
         "@google_benchmark//:benchmark",
         "@google_benchmark//:benchmark_main",
-        # "//third_party:zmq", # Add this when benchmarking ZMQ
     ],
 )
 
